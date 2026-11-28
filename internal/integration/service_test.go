@@ -76,7 +76,7 @@ else
 fi
 echo "CHECK update $(update </dev/null) $(svc status >/dev/null 2>&1; echo $?)"
 echo sleep > /etc/tripcoil-stub
-rm $S/state.json $S/runs/latest-reviewed # a run is due at once, and it reviews
+rm $S/state.json $S/runs/latest-reviewed $S/review-answers.json # a run is due at once, and it has every question to ask
 svc restart
 for i in $(seq 1 600); do running && break; sleep 1; done
 echo "CHECK busy $(echo no | update) $(running; echo $?)"
