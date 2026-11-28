@@ -31,7 +31,7 @@ func withReach(reach ...map[string]any) []byte {
 func TestValidateReach(t *testing.T) {
 	aud, inv := fixtureAudit()
 	r, warns, err := Validate(withReach(reachEntry(nil), reachEntry(map[string]any{"item": "proc:bbbb", "from": "unknown", "via": nil,
-		"evidence": []string{"  the tunnel's configuration\tis not readable\n", "", "two", "three", "four"}})), nil, aud, inv)
+		"evidence": []string{"  the tunnel's configuration\tis not readable\n", "", "two", "three", "four"}})), aud, inv)
 	if err != nil || len(warns) != 0 {
 		t.Fatalf("%v %+v", err, warns)
 	}
@@ -44,7 +44,7 @@ func TestValidateReach(t *testing.T) {
 	}
 
 	long := strings.Repeat("é", 150)
-	r, _, err = Validate(withReach(reachEntry(map[string]any{"evidence": []string{long}})), nil, aud, inv)
+	r, _, err = Validate(withReach(reachEntry(map[string]any{"evidence": []string{long}})), aud, inv)
 	if err != nil || len(r.Reach[0].Evidence[0]) > MaxEvidenceLine || !strings.HasSuffix(r.Reach[0].Evidence[0], "…") {
 		t.Errorf("a long evidence line is cut: %v %+v", err, r.Reach)
 	}
@@ -64,7 +64,7 @@ func TestValidateDropsReach(t *testing.T) {
 		"a missing key":       {reachEntry(map[string]any{"via": "DELETE"}), `lacks "via"`},
 		"an unknown key":      {reachEntry(map[string]any{"port": 3000}), `unknown key "port"`},
 	} {
-		r, warns, err := Validate(withReach(tc.entry), nil, aud, inv)
+		r, warns, err := Validate(withReach(tc.entry), aud, inv)
 		if err != nil {
 			t.Fatalf("%s: a broken reach entry must not fail the review: %v", name, err)
 		}
@@ -72,7 +72,7 @@ func TestValidateDropsReach(t *testing.T) {
 			t.Errorf("%s: reach %+v, warnings %+v", name, r.Reach, warns)
 		}
 	}
-	r, warns, err := Validate(withReach(reachEntry(nil), reachEntry(map[string]any{"from": "internet"})), nil, aud, inv)
+	r, warns, err := Validate(withReach(reachEntry(nil), reachEntry(map[string]any{"from": "internet"})), aud, inv)
 	if err != nil || len(r.Reach) != 1 || r.Reach[0].From != "tailnet" || len(warns) != 1 || !strings.Contains(warns[0].Message, "it addresses an item twice") {
 		t.Errorf("the first entry of an item counts: %v %+v %+v", err, r.Reach, warns)
 	}
@@ -91,17 +91,10 @@ func TestValidateVectorAndReachOfAnEntry(t *testing.T) {
 		"unknown values":    {map[string]any{"vector": "remote", "reach": "internet"}, "", ""},
 		"content, no reach": {map[string]any{"vector": "content", "reach": nil}, "content", ""},
 	} {
-		for _, where := range []string{"result", "file"} {
-			data, _ := json.Marshal(map[string]any{"summary": "s", "findings": []any{entry(tc.over)}, "coverageNotes": []string{}, "actions": []any{}, "reach": []any{}})
-			var file []byte
-			if where == "file" {
-				file, _ = json.Marshal(entry(tc.over))
-				data, _ = json.Marshal(map[string]any{"summary": "s", "findings": []any{}, "coverageNotes": []string{}, "actions": []any{}, "reach": []any{}})
-			}
-			r, warns, err := Validate(data, file, aud, inv)
-			if err != nil || len(warns) != 0 || len(r.Findings) != 1 || r.Findings[0].Vector != tc.vector || r.Findings[0].Reach != tc.reach {
-				t.Errorf("%s in the %s: %v %+v %+v", name, where, err, warns, r)
-			}
+		data, _ := json.Marshal(map[string]any{"summary": "s", "findings": []any{entry(tc.over)}, "coverageNotes": []string{}, "actions": []any{}, "reach": []any{}})
+		r, warns, err := Validate(data, aud, inv)
+		if err != nil || len(warns) != 0 || len(r.Findings) != 1 || r.Findings[0].Vector != tc.vector || r.Findings[0].Reach != tc.reach {
+			t.Errorf("%s: %v %+v %+v", name, err, warns, r)
 		}
 	}
 }

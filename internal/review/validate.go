@@ -37,20 +37,15 @@ var (
 	topKeys        = []string{"summary", "findings", "coverageNotes", "actions", "reach"}
 	entryKeys      = []string{"findingId", "verdict", "exploitability", "priority", "reasoning", "evidence", "fix", "sources", "corrections", "item", "vulnerability"}
 	correctionKeys = []string{"field", "old", "new", "why"}
-	// optionalKeys may be missing from an entry: a script that forgets them must not cost every entry.
+	// optionalKeys may be missing from an entry.
 	optionalKeys = []string{"vector", "reach"}
 )
-
-const MaxEntriesFile = 64 << 20
-
-const maxBadLines = 10000
 
 // maxLost: a review whose dropped entries leave more than one in maxLost of the findings without
 // a review is not kept. Kept, it would be carried forward until the findings change.
 const maxLost = 10
 
 const (
-	maxEntryLine = 64 << 10
 	maxListItems = 100
 	maxReasoning = 16 << 10
 )
@@ -58,9 +53,7 @@ const (
 // maxAddedID bounds the ID of a finding the review added: it is the ID of its card.
 const maxAddedID = 64
 
-const EntriesFile = "entries.jsonl"
-
-func Validate(data, entries []byte, aud *audit.Audit, inv *inventory.Inventory) (*Review, []problem.Problem, error) {
+func Validate(data []byte, aud *audit.Audit, inv *inventory.Inventory) (*Review, []problem.Problem, error) {
 	if len(data) > MaxOutput {
 		return nil, nil, fmt.Errorf("%w: it is larger than %d MiB", ErrInvalid, MaxOutput>>20)
 	}
@@ -98,7 +91,7 @@ func Validate(data, entries []byte, aud *audit.Audit, inv *inventory.Inventory) 
 	}
 	// Only the first messages are kept: the agent controls the file, and each line could cost one.
 	var dropped []string
-	ndropped, bad, rest := 0, 0, ""
+	ndropped := 0
 	drop := func(msg string) {
 		if ndropped++; len(dropped) < 10 {
 			dropped = append(dropped, msg)
@@ -107,35 +100,6 @@ func Validate(data, entries []byte, aud *audit.Audit, inv *inventory.Inventory) 
 	ids, items := findingIDs(aud), itemIDs(inv)
 	// lost: the findings an entry was written for and dropped.
 	lost := map[string]bool{}
-	n := 0
-	for line := range bytes.Lines(entries) {
-		if n++; len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		if bad == maxBadLines {
-			rest = fmt.Sprintf(", and the rest of %s was ignored after %d lines that are not entries", EntriesFile, maxBadLines)
-			break
-		}
-		var e Entry
-		var err error
-		if len(line) > maxEntryLine {
-			err = fmt.Errorf("it is longer than %d KiB", maxEntryLine>>10)
-		} else if e, err = decodeEntry(line); err != nil {
-			var named struct {
-				FindingID string `json:"findingId"`
-			}
-			if json.Unmarshal(line, &named) == nil && ids[named.FindingID] {
-				lost[named.FindingID] = true
-			}
-		}
-		if err != nil {
-			bad++
-			why := strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
-			drop(fmt.Sprintf("%s line %d (%s)", EntriesFile, n, shorten(why)))
-			continue
-		}
-		all = append(all, e)
-	}
 	seen := map[string]bool{}
 	for _, e := range all {
 		why := ""
@@ -215,7 +179,7 @@ func Validate(data, entries []byte, aud *audit.Audit, inv *inventory.Inventory) 
 	}
 	out.NotReviewed = notReviewed(aud, out.Findings)
 	if len(ids) > 0 && len(out.NotReviewed) == len(ids) {
-		return nil, nil, fmt.Errorf("%w: it addresses none of the %d findings in audit.json (%d entries dropped%s%s)", ErrInvalid, len(ids), ndropped, firstReasons(dropped), rest)
+		return nil, nil, fmt.Errorf("%w: it addresses none of the %d findings in audit.json (%d entries dropped%s)", ErrInvalid, len(ids), ndropped, firstReasons(dropped))
 	}
 	nlost := 0
 	for _, id := range out.NotReviewed {
@@ -224,7 +188,7 @@ func Validate(data, entries []byte, aud *audit.Audit, inv *inventory.Inventory) 
 		}
 	}
 	if nlost*maxLost > len(ids) {
-		return nil, nil, fmt.Errorf("%w: it lost the entries of %d of the %d findings in audit.json (%d entries dropped%s%s)", ErrInvalid, nlost, len(ids), ndropped, firstReasons(dropped), rest)
+		return nil, nil, fmt.Errorf("%w: it lost the entries of %d of the %d findings in audit.json (%d entries dropped%s)", ErrInvalid, nlost, len(ids), ndropped, firstReasons(dropped))
 	}
 	var warns []problem.Problem
 	if ndropped > 0 {
@@ -233,7 +197,7 @@ func Validate(data, entries []byte, aud *audit.Audit, inv *inventory.Inventory) 
 			more = fmt.Sprintf(" and %d more", ndropped-len(dropped))
 		}
 		warns = append(warns, problem.New(problem.Warning, problem.ReviewEntriesDropped, "review",
-			"%d review entries were dropped: %s%s%s", ndropped, strings.Join(dropped, "; "), more, rest))
+			"%d review entries were dropped: %s%s", ndropped, strings.Join(dropped, "; "), more))
 	}
 	return out, warns, nil
 }

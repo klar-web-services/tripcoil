@@ -161,6 +161,6 @@ func guided(h *agent.Host, runDir string, aud *audit.Audit, inv *inventory.Inven
 	if err != nil {
 		return nil, out, err
 	}
-	rev, _, err := review.Validate(out.Data, nil, aud, inv)
+	rev, _, err := review.Validate(out.Data, aud, inv)
 	return rev, out, err
 }

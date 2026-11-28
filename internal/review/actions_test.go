@@ -44,7 +44,7 @@ func withActions(actions ...map[string]any) []byte {
 
 func TestValidateActions(t *testing.T) {
 	aud, inv := actionsAudit()
-	r, warns, err := Validate(withActions(action(nil)), nil, aud, inv)
+	r, warns, err := Validate(withActions(action(nil)), aud, inv)
 	if err != nil || len(warns) != 0 {
 		t.Fatalf("%v %+v", err, warns)
 	}
@@ -72,7 +72,7 @@ func TestValidateDropsActions(t *testing.T) {
 		action(map[string]any{"action": "a:222222222222", "why": "DELETE"}),
 		action(map[string]any{"action": "a:222222222222", "upstream": map[string]any{"state": "available", "note": "n"}}),
 	)
-	r, warns, err := Validate(data, nil, aud, inv)
+	r, warns, err := Validate(data, aud, inv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestValidateTidiesActions(t *testing.T) {
 		steps = append(steps, map[string]any{"text": "more", "command": nil})
 	}
 	r, warns, err := Validate(withActions(action(map[string]any{"title": long, "changes": changes, "also": []string{long, "", "b", "c", "d", "e"}, "steps": steps,
-		"upstream": map[string]any{"state": "soon", "note": long, "source": "http://example.com/x"}, "why": long})), nil, aud, inv)
+		"upstream": map[string]any{"state": "soon", "note": long, "source": "http://example.com/x"}, "why": long})), aud, inv)
 	if err != nil || len(warns) != 0 {
 		t.Fatalf("%v %+v", err, warns)
 	}
@@ -151,7 +151,7 @@ func TestValidateActionForAnAddedFinding(t *testing.T) {
 	added := entry(map[string]any{"findingId": "added:1", "verdict": "added", "item": "proc:aaaa", "vulnerability": "CVE-2026-1", "sources": []string{"https://x"}})
 	data, _ := json.Marshal(map[string]any{"summary": "s", "findings": []any{entry(nil), added}, "coverageNotes": []string{}, "reach": []any{},
 		"actions": []any{action(map[string]any{"action": "added:1"})}})
-	r, warns, err := Validate(data, nil, aud, inv)
+	r, warns, err := Validate(data, aud, inv)
 	if err != nil || len(warns) != 0 || len(r.Actions) != 1 {
 		t.Fatalf("%v %+v %+v", err, warns, r)
 	}
@@ -164,7 +164,7 @@ func TestValidateAddedIDIsShort(t *testing.T) {
 	aud, inv := actionsAudit()
 	long := entry(map[string]any{"findingId": "added:" + strings.Repeat("x", 60), "verdict": "added", "item": "proc:aaaa", "vulnerability": "CVE-2026-1", "sources": []string{"https://x"}})
 	data, _ := json.Marshal(map[string]any{"summary": "s", "findings": []any{entry(nil), long}, "coverageNotes": []string{}, "reach": []any{}, "actions": []any{}})
-	r, warns, err := Validate(data, nil, aud, inv)
+	r, warns, err := Validate(data, aud, inv)
 	if err != nil || len(r.Findings) != 1 || len(warns) != 1 || !strings.Contains(warns[0].Message, "an added finding's ID is longer than 64 bytes") {
 		t.Errorf("%v %+v %+v", err, r, warns)
 	}
@@ -174,7 +174,7 @@ func TestValidateFixIsOptional(t *testing.T) {
 	aud, inv := actionsAudit()
 	added := entry(map[string]any{"findingId": "added:1", "verdict": "added", "item": "proc:aaaa", "vulnerability": "CVE-2026-1", "sources": []string{"https://x"}, "fix": []string{}})
 	data, _ := json.Marshal(map[string]any{"summary": "s", "findings": []any{entry(map[string]any{"fix": []string{}}), added}, "coverageNotes": []string{}, "reach": []any{}, "actions": []any{}})
-	r, warns, err := Validate(data, nil, aud, inv)
+	r, warns, err := Validate(data, aud, inv)
 	if err != nil || len(r.Findings) != 1 || r.Findings[0].FindingID != "f:0000000000000001" {
 		t.Fatalf("%v %+v", err, r)
 	}
@@ -230,14 +230,14 @@ func TestPromptNamesTheActionLimits(t *testing.T) {
 func TestAnActionWithNoFixedReleaseMayHaveNoSteps(t *testing.T) {
 	aud, inv := actionsAudit()
 	none := map[string]any{"state": "none", "note": "No image ships a newer Chromium", "source": "https://github.com/FlareSolverr/FlareSolverr/releases"}
-	r, warns, err := Validate(withActions(action(map[string]any{"steps": []any{}, "upstream": none})), nil, aud, inv)
+	r, warns, err := Validate(withActions(action(map[string]any{"steps": []any{}, "upstream": none})), aud, inv)
 	if err != nil || len(warns) != 0 || len(r.Actions) != 1 || len(r.Actions[0].Steps) != 0 || r.Actions[0].Steps == nil || r.Actions[0].Upstream.State != UpstreamNone {
 		t.Fatalf("no fixed release, no steps: %v %+v %+v", err, warns, r.Actions)
 	}
 	// With a fixed release, or when the reviewer did not find out, an action without steps is none.
 	for _, state := range []string{"available", "unknown", "soon"} {
 		up := map[string]any{"state": state, "note": "n", "source": "https://example.org"}
-		r, warns, err := Validate(withActions(action(map[string]any{"steps": []any{}, "upstream": up})), nil, aud, inv)
+		r, warns, err := Validate(withActions(action(map[string]any{"steps": []any{}, "upstream": up})), aud, inv)
 		if err != nil || len(r.Actions) != 0 || len(warns) != 1 || !strings.Contains(warns[0].Message, "it has no steps") {
 			t.Errorf("%s: %v %+v %+v", state, err, warns, r.Actions)
 		}

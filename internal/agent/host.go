@@ -49,6 +49,7 @@ type deps struct {
 	resolv   string
 	exe      func() (string, error)
 	watch    time.Duration
+	now      func() time.Time
 	mount    func(home string, size int64, uid, gid uint32) error
 	unmount  func(home string)
 }
@@ -57,7 +58,7 @@ func New(cfg config.Config, stateDir, configDir string) *Host {
 	return &Host{cfg: cfg, stateDir: stateDir, configDir: configDir, d: deps{
 		platform: hostPlatform, user: LookupUser, findCLI: FindCLI,
 		apply: agentnet.Apply, present: agentnet.Present, remove: agentnet.Delete, own: agentnet.OwnAddrs,
-		resolv: "/etc/resolv.conf", exe: os.Executable, watch: 5 * time.Second, mount: mountHome, unmount: unmountHome,
+		resolv: "/etc/resolv.conf", exe: os.Executable, watch: 5 * time.Second, now: time.Now, mount: mountHome, unmount: unmountHome,
 	}}
 }
 
@@ -122,6 +123,8 @@ type Session struct {
 	size     int64
 	parent   context.Context
 	ctx      context.Context
+	// until is when the review's time (review.timeout) is up: no question runs past it.
+	until    time.Time
 	closers  []func()
 	warnings func() []problem.Problem
 	left     []problem.Problem
@@ -185,7 +188,8 @@ func (h *Host) Open(ctx context.Context, runDir, name string) (*Session, error) 
 	if err != nil {
 		return nil, fail(problem.AgentSandbox, "%v", err)
 	}
-	s := &Session{h: h, ad: ad, sb: sb, base: base, cli: cli, id: name, agentDir: agentDir, home: base.Home(), size: size, parent: ctx, ctx: ctx}
+	s := &Session{h: h, ad: ad, sb: sb, base: base, cli: cli, id: name, agentDir: agentDir, home: base.Home(), size: size, parent: ctx, ctx: ctx,
+		until: h.d.now().Add(time.Duration(h.cfg.Review.Timeout))}
 	if err := s.resetHome(); err != nil {
 		h.d.unmount(s.home)
 		return nil, err
@@ -248,6 +252,10 @@ func (s *Session) resetHome() error {
 // ask runs the CLI on one prompt. ran says that the CLI ran to its end, whatever it answered.
 func (s *Session) ask(name, prompt string, schema []byte) (_ []byte, ran bool, _ error) {
 	h, ad := s.h, s.ad
+	left := s.until.Sub(h.d.now())
+	if left <= 0 {
+		return nil, false, fail(problem.AgentTimeout, "the review ran longer than review.timeout (%s) and was stopped", h.cfg.Review.Timeout.Std())
+	}
 	if s.asked {
 		if err := s.resetHome(); err != nil {
 			return nil, false, err
@@ -280,7 +288,7 @@ func (s *Session) ask(name, prompt string, schema []byte) (_ []byte, ran bool, _
 	var errTail tail
 	outCap := &capped{w: io.MultiWriter(stdout, &outBuf), left: review.MaxOutput}
 	rs := s.base
-	rs.Name, rs.Command, rs.Timeout, rs.Env = s.id+"-"+name, append([]string{s.cli}, ad.Args(in)...), time.Duration(h.cfg.Review.Timeout), ad.Env()
+	rs.Name, rs.Command, rs.Timeout, rs.Env = s.id+"-"+name, append([]string{s.cli}, ad.Args(in)...), left, ad.Env()
 	rs.Stdout, rs.Stderr = outCap, io.MultiWriter(&capped{w: stderr, left: review.MaxOutput}, &errTail)
 	if context.Cause(s.ctx) != nil {
 		return nil, false, s.stopped(nil)

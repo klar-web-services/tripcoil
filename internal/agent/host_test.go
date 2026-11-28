@@ -136,6 +136,8 @@ func newEnv(t *testing.T, agent string, run func(ctx context.Context, s sandbox.
 		return nil
 	}
 	h.d.unmount = func(string) {}
+	start := time.Now()
+	h.d.now = func() time.Time { return start }
 	n.deps(&h.d)
 	return &env{h: h, sb: sb, net: n, runDir: runDir}
 }
@@ -447,4 +449,31 @@ func (h *Host) Review(ctx context.Context, runDir string) (out output, _ error) 
 	}
 	out.Data, _, err = s.ask("agent", review.StepPrompt(review.StepSummary, "summary"), review.Schema)
 	return out, err
+}
+
+// A review's questions share review.timeout: a later one gets what is left, and none starts after it.
+func TestQuestionsShareTheReviewsTime(t *testing.T) {
+	e := newEnv(t, "claude", print(fixture(t, "agent/claude-success.json"), 0))
+	s, err := e.h.Open(context.Background(), e.runDir, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	start := e.h.d.now()
+	e.h.d.now = func() time.Time { return start.Add(40 * time.Minute) }
+	if _, err := s.Ask("judge-1", "PROMPT", review.Schema); err != nil {
+		t.Fatal(err)
+	}
+	if a := e.sb.specs[len(e.sb.specs)-1]; a.Name != "run-judge-1" || a.Timeout != 20*time.Minute {
+		t.Errorf("the second question: %s, %v", a.Name, a.Timeout)
+	}
+	e.h.d.now = func() time.Time { return start.Add(time.Hour) }
+	if _, err := s.Ask("judge-2", "PROMPT", review.Schema); code(err) != problem.AgentTimeout {
+		t.Errorf("a question after the time is up: %v", err)
+	}
+	for _, name := range []string{"judge-1.stdout", "judge-1.stderr"} {
+		if _, err := os.Stat(filepath.Join(e.runDir, "agent", name)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }

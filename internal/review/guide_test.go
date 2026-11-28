@@ -86,7 +86,7 @@ func (m *machine) run(t *testing.T) (review.Outcome, *review.Review, error) {
 	if err != nil {
 		return out, nil, err
 	}
-	rev, warns, verr := review.Validate(out.Data, nil, g.Audit, g.Inventory)
+	rev, warns, verr := review.Validate(out.Data, g.Audit, g.Inventory)
 	if verr != nil || len(warns) != 0 {
 		t.Fatalf("the assembled review is not valid: %v %v\n%s", verr, warns, out.Data)
 	}
