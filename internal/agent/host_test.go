@@ -464,7 +464,7 @@ func TestQuestionsShareTheReviewsTime(t *testing.T) {
 	if _, err := s.Ask("judge-1", "PROMPT", review.Schema); err != nil {
 		t.Fatal(err)
 	}
-	if a := e.sb.specs[len(e.sb.specs)-1]; a.Name != "run-judge-1" || a.Timeout != 20*time.Minute {
+	if a := e.sb.specs[len(e.sb.specs)-1]; a.Name != "run-judge-1-agent" || a.Timeout != 20*time.Minute {
 		t.Errorf("the second question: %s, %v", a.Name, a.Timeout)
 	}
 	e.h.d.now = func() time.Time { return start.Add(time.Hour) }

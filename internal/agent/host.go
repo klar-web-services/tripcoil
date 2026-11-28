@@ -288,7 +288,11 @@ func (s *Session) ask(name, prompt string, schema []byte) (_ []byte, ran bool, _
 	var errTail tail
 	outCap := &capped{w: io.MultiWriter(stdout, &outBuf), left: review.MaxOutput}
 	rs := s.base
-	rs.Name, rs.Command, rs.Timeout, rs.Env = s.id+"-"+name, append([]string{s.cli}, ad.Args(in)...), left, ad.Env()
+	unit := s.id + "-agent"
+	if name != "agent" {
+		unit = s.id + "-" + name + "-agent"
+	}
+	rs.Name, rs.Command, rs.Timeout, rs.Env = unit, append([]string{s.cli}, ad.Args(in)...), left, ad.Env()
 	rs.Stdout, rs.Stderr = outCap, io.MultiWriter(&capped{w: stderr, left: review.MaxOutput}, &errTail)
 	if context.Cause(s.ctx) != nil {
 		return nil, false, s.stopped(nil)
