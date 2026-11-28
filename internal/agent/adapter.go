@@ -96,7 +96,7 @@ func (claude) Parse(stdout, stderr []byte, exitCode int) ([]byte, error) {
 		return nil, fail(problem.AgentFailed, "claude exited with %d and printed no result: %s", exitCode, lastLine(append(stderr, stdout...)))
 	}
 	switch {
-	case r.IsError && (r.APIErrorStatus != nil && (*r.APIErrorStatus == 401 || *r.APIErrorStatus == 403) || strings.Contains(r.Result, "Not logged in")):
+	case r.IsError && (r.APIErrorStatus != nil && (*r.APIErrorStatus == 401 || *r.APIErrorStatus == 403) || strings.Contains(r.Result, "Not logged in") || strings.Contains(r.Result, "Failed to authenticate")):
 		return nil, fail(problem.AgentAuth, "claude has no working credentials: %s", lastLine([]byte(r.Result)))
 	case r.StopReason == "refusal":
 		return nil, fail(problem.AgentRefused, "the model refused the review: %s", lastLine([]byte(r.Result)))

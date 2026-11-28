@@ -11,17 +11,13 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/inventory"
 )
 
-// PromptVersion is the prompt's version. Change it with any change to the prompt
-// or the schema: it is part of the change check's fingerprint.
-const PromptVersion = "12"
+// PromptVersion names the set of the questions' prompts, for people: `tripcoil --version` and the
+// report show it. Raise it with any change to a prompt or a schema, beside the question's own
+// version in StepVersions.
+const PromptVersion = "13"
 
-// Prompt is the fixed task the agent gets. It holds no untrusted text: the agent reads the run's
-// files itself.
-//
-//go:embed prompt.md
-var Prompt string
-
-// Schema is the JSON Schema of the agent's output, which both CLIs enforce. Every property is
+// Schema is the JSON Schema of the assembled review, of whose parts the questions' schemas are
+// made (stepSchemas); both CLIs enforce a schema. Every property is
 // required and objects allow no others, as OpenAI's strict structured outputs demand; optional
 // values are nullable instead.
 //
@@ -97,37 +93,6 @@ func Load(runDir string) (*Review, error) {
 		return nil, err
 	}
 	return &r, nil
-}
-
-func Carry(prev *Review, aud *audit.Audit, inv *inventory.Inventory) *Review {
-	ids, items := findingIDs(aud), itemIDs(inv)
-	out := &Review{SchemaVersion: "1", Summary: prev.Summary, Findings: []Entry{}, Actions: []ActionEntry{}, Reach: []ReachEntry{}, CoverageNotes: prev.CoverageNotes}
-	if out.CoverageNotes == nil {
-		out.CoverageNotes = []string{}
-	}
-	for _, e := range prev.Findings {
-		if e.Verdict == Added && items[e.Item] || e.Verdict != Added && ids[e.FindingID] {
-			out.Findings = append(out.Findings, e)
-		}
-	}
-	known := actionPackages(aud)
-	for _, e := range out.Findings {
-		if e.Verdict == Added {
-			known[e.FindingID] = nil
-		}
-	}
-	for _, a := range prev.Actions {
-		if _, ok := known[a.Action]; ok {
-			out.Actions = append(out.Actions, a)
-		}
-	}
-	for _, r := range prev.Reach {
-		if items[r.Item] {
-			out.Reach = append(out.Reach, r)
-		}
-	}
-	out.NotReviewed = notReviewed(aud, out.Findings)
-	return out
 }
 
 func findingIDs(aud *audit.Audit) map[string]bool {

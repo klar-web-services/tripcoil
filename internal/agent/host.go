@@ -63,35 +63,6 @@ func New(cfg config.Config, stateDir, configDir string) *Host {
 
 const probeTimeout = 2 * time.Minute
 
-func (h *Host) Review(ctx context.Context, runDir string) (out review.Output, _ error) {
-	s, err := h.Open(ctx, runDir, filepath.Base(runDir))
-	if s == nil {
-		return out, err
-	}
-	defer func() { out.Warnings = append(s.Close(), out.Warnings...) }()
-	out.CLI = s.CLI
-	if err != nil {
-		return out, err
-	}
-	data, ran, err := s.ask("agent", review.Prompt, review.Schema)
-	if ran {
-		entries, rerr := readEntries(s.home, review.EntriesFile, review.MaxEntriesFile)
-		if rerr != nil {
-			out.Warnings = append(out.Warnings, problem.New(problem.Warning, problem.ReviewEntriesDropped, "review",
-				"the agent's %s was ignored: %v", review.EntriesFile, rerr))
-		}
-		if entries != nil {
-			if err := os.WriteFile(filepath.Join(s.agentDir, review.EntriesFile), entries, 0o600); err != nil {
-				out.Warnings = append(out.Warnings, problem.New(problem.Warning, problem.RunFolderUnwritable, "review",
-					"cannot keep a copy of the agent's %s: %v", review.EntriesFile, err))
-			}
-		}
-		out.Entries = entries
-	}
-	out.Data = data
-	return out, err
-}
-
 // Start opens the session of a run's review.
 func (h *Host) Start(ctx context.Context, runDir string) (review.Session, error) {
 	s, err := h.Open(ctx, runDir, filepath.Base(runDir))

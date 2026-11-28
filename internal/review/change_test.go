@@ -3,7 +3,6 @@ package review
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +29,7 @@ func reviewedRun(t *testing.T, state, id, fp string, at time.Time, withReview bo
 	}
 }
 
-func TestLastReviewedAndNeedsReview(t *testing.T) {
+func TestLastReviewed(t *testing.T) {
 	state := t.TempDir()
 	if LastReviewed(state) != nil {
 		t.Fatal("a review without runs")
@@ -44,26 +43,6 @@ func TestLastReviewedAndNeedsReview(t *testing.T) {
 	if prev == nil || prev.RunID != "20261114T060000Z-0001" || prev.Review.Summary != "s" {
 		t.Fatalf("%+v", prev)
 	}
-	week := 168 * time.Hour
-	for _, c := range []struct {
-		prev  *Previous
-		fp    string
-		now   time.Time
-		force bool
-		want  string
-	}{
-		{prev, "fp1", at.Add(6 * time.Hour), false, ""},
-		{prev, "fp1", at.Add(6 * time.Hour), true, "--force-review"},
-		{nil, "fp1", at, false, "no earlier review"},
-		{prev, "fp2", at.Add(time.Hour), false, "changed"},
-		{prev, "fp1", at.Add(week), false, "older than 168h0m0s"},
-		{prev, "fp1", at.Add(-time.Hour), false, "in the future"},
-	} {
-		if got := NeedsReview(c.prev, c.fp, c.now, week, c.force); (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
-			t.Errorf("NeedsReview(%v, %s, force=%v) = %q, want %q", c.prev != nil, c.fp, c.force, got, c.want)
-		}
-	}
-
 	reviewedRun(t, state, "20261115T060000Z-0002", "fp1", at, false)
 	run.UpdateLatest(state, "latest-reviewed", "20261115T060000Z-0002")
 	if LastReviewed(state) != nil {

@@ -60,8 +60,8 @@ func StepPrompt(kind, name string) string {
 
 const (
 	maxReachItems = 12       // items in one reach question
-	maxJudgeData  = 40 << 10 // bytes of data in one judge question: the agent reads it in one go
-	maxJudgeGroup = 60       // groups in one judge question
+	maxJudgeData  = 64 << 10 // bytes of data in one judge question: the agent reads it in two or three parts
+	maxJudgeGroup = 80       // groups in one judge question
 	maxFailures   = 3        // questions that fail in a row before the review gives up
 	missingText   = "The review is not complete yet: the rest follows with the next run."
 	maxNotes      = 30
@@ -397,10 +397,17 @@ func (g *Guide) judge(ctx context.Context, ask Asker, reach map[string]json.RawM
 				continue
 			}
 			canon, list, items := []string{}, []any{}, []string{}
+			pkg := p.findings[0].Package.Name + " " + p.findings[0].Package.Version
 			for _, f := range p.findings {
 				canon = append(canon, f.ID+" "+f.Risk+" "+f.Fix.State+fmt.Sprint(" ", f.Vulnerability.KnownExploited))
-				list = append(list, map[string]any{"id": f.ID, "vulnerability": f.Vulnerability.ID, "severity": f.Vulnerability.Severity, "risk": f.Risk,
-					"knownExploited": f.Vulnerability.KnownExploited, "package": f.Package.Name + " " + f.Package.Version, "fix": f.Fix.State})
+				row := map[string]any{"id": f.ID, "vulnerability": f.Vulnerability.ID, "severity": f.Vulnerability.Severity, "risk": f.Risk, "fix": f.Fix.State}
+				if f.Vulnerability.KnownExploited {
+					row["knownExploited"] = true
+				}
+				if f.Package.Name+" "+f.Package.Version != pkg {
+					pkg = ""
+				}
+				list = append(list, row)
 				for _, it := range f.Items {
 					if !slices.Contains(items, it) {
 						items = append(items, it)
@@ -419,7 +426,7 @@ func (g *Guide) judge(ctx context.Context, ask Asker, reach map[string]json.RawM
 				context = g.Context(items)
 			}
 			p.key = g.key(StepJudge, action.Kind, grp.ID, canon, reached, context)
-			p.data = map[string]any{"id": grp.ID, "label": grp.Label, "fixedIn": grp.FixedIn, "items": items, "findings": list}
+			p.data = map[string]any{"id": grp.ID, "label": grp.Label, "package": pkg, "fixedIn": grp.FixedIn, "items": items, "findings": list}
 			if data, ok := g.cached(p.key, 0); ok {
 				var a judgedGroup
 				if json.Unmarshal(data, &a) == nil {

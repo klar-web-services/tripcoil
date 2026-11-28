@@ -106,19 +106,6 @@ func TestValidateVectorAndReachOfAnEntry(t *testing.T) {
 	}
 }
 
-func TestCarryReach(t *testing.T) {
-	aud, inv := fixtureAudit()
-	prev := &Review{Summary: "s", Findings: []Entry{{FindingID: "f:0000000000000001", Verdict: Confirmed}},
-		Reach: []ReachEntry{{Item: "proc:aaaa", From: "tailnet", Evidence: []string{"e"}}, {Item: "proc:gone", From: "internet", Evidence: []string{"e"}}}}
-	r := Carry(prev, aud, inv)
-	if len(r.Reach) != 1 || r.Reach[0].Item != "proc:aaaa" {
-		t.Errorf("reach %+v", r.Reach)
-	}
-	if r := Carry(&Review{Summary: "s"}, aud, inv); r.Reach == nil {
-		t.Error("a review from before prompt 5 carries a null list")
-	}
-}
-
 // reachCase is one finding on proc:aaaa (and proc:bbbb when two), judged exploitable and "now".
 type reachCase struct {
 	vector, own  string // the entry's vector and its own reach
@@ -252,12 +239,11 @@ func TestApplyReachLeavesTheRestAlone(t *testing.T) {
 func TestApplyReachAgain(t *testing.T) {
 	tc := reachCase{vector: "inbound", a: "lan"}
 	rev, _ := tc.run()
-	aud, inv := fixtureAudit()
+	aud, _ := fixtureAudit()
 	aud.Findings[0].Items = []string{"proc:aaaa"}
 	def := &facts.Reach{Items: []facts.ItemReach{{Item: "proc:aaaa", Default: facts.ReachLAN}}}
 	want := Adjusted{Exploitability: Exploitable, Priority: "now", Rule: "lan"}
 	for i := 0; i < 2; i++ {
-		rev = Carry(rev, aud, inv)
 		if n := ApplyReach(rev, aud, def, config.LANLower); n != 1 || rev.Findings[0].Exploitability != Conditional || rev.Findings[0].Priority != "scheduled" || *rev.Findings[0].Adjusted != want {
 			t.Fatalf("pass %d: %d changed, %+v", i, n, rev.Findings[0])
 		}
@@ -306,8 +292,8 @@ func TestEstablishedWithAStatement(t *testing.T) {
 }
 
 func TestPromptExplainsReach(t *testing.T) {
-	for _, want := range []string{"Establish who can reach each item", "`facts/reach.json`", "`addresses.json`", "When more than one applies, or in doubt, `content`",
-		"A protection that is already in place is no measure", "leave `reach` empty", "A proxy or tunnel still widens it", "`routers` lists a program that is not `complete`",
+	for _, want := range []string{"who can reach each item in DATA", "`facts/reach.json`", "`addresses.json`", "When more than one applies, or in doubt, `content`",
+		"A protection that is already in place is no measure", "A proxy or tunnel still widens it", "`routers` lists a program that is not `complete`",
 		"Do not write a `from` narrower than the reach of a program that routes to the item", "`routes.json` (what the proxies and tunnels that run here route to",
 		"resolve only to private or tailnet addresses are evidence that there is no forward", "`resolved`"} {
 		if !strings.Contains(Prompt, want) {
@@ -320,7 +306,7 @@ func TestPromptExplainsReach(t *testing.T) {
 func TestPromptExplainsRouteLimitsAndTheSummary(t *testing.T) {
 	for _, want := range []string{"a target also has `routes`", "`allow`", "none means every caller", "`redirect`", "100.64.0.0/10 and fd7a:115c:a1e0::/48",
 		"A target without `routes` says nothing about callers",
-		"7. Write the `summary`", "is not public", "Never mention a false positive, not even a critical or known-exploited one"} {
+		"write the `summary` of this review", "is not public", "Never mention a false positive, not even a critical or known-exploited one"} {
 		if !strings.Contains(Prompt, want) {
 			t.Errorf("the prompt lacks %q", want)
 		}

@@ -183,25 +183,6 @@ func TestValidateFixIsOptional(t *testing.T) {
 	}
 }
 
-func TestCarryActions(t *testing.T) {
-	aud, inv := actionsAudit()
-	prev := &Review{Summary: "s", Findings: []Entry{{FindingID: "f:0000000000000001", Verdict: Confirmed},
-		{FindingID: "added:1", Verdict: Added, Item: "proc:aaaa"}, {FindingID: "added:2", Verdict: Added, Item: "proc:gone"}},
-		Actions: []ActionEntry{{Action: "a:111111111111", Title: "kept"}, {Action: "a:333333333333", Title: "its action is gone"},
-			{Action: "added:1", Title: "kept too"}, {Action: "added:2", Title: "its finding is gone"}}}
-	r := Carry(prev, aud, inv)
-	var got []string
-	for _, a := range r.Actions {
-		got = append(got, a.Title)
-	}
-	if !reflect.DeepEqual(got, []string{"kept", "kept too"}) {
-		t.Errorf("carried %v", got)
-	}
-	if r := Carry(&Review{}, aud, inv); r.Actions == nil {
-		t.Error("a review from before prompt 4 carries a null list")
-	}
-}
-
 func TestSchemaActions(t *testing.T) {
 	var s map[string]any
 	if err := json.Unmarshal(Schema, &s); err != nil {
@@ -237,7 +218,7 @@ func TestPromptNamesTheActionLimits(t *testing.T) {
 	if MaxCardChanges != 6 || audit.MaxAlsoLines != 4 || audit.MaxSteps != 12 {
 		t.Fatal("the limits changed: change the prompt's words with them")
 	}
-	for _, want := range []string{"six at most", "four at most", "twelve at most", "Never write a version in `to` that you did not see published", "at most three sentences",
+	for _, want := range []string{"six at most", "four at most", "twelve at most", "Never write a version in `to` that you did not see published", "two to four plain sentences",
 		"Give the command for everything a person can type", "A step does one thing", "names the file and what to change",
 		"start from the action's `update`", "Never write a pull of the same tag", "never promise more than `afterUpdate` shows", "ignores your `to`"} {
 		if !strings.Contains(Prompt, want) {

@@ -257,7 +257,7 @@ func TestRunFactsWriteFailed(t *testing.T) {
 	}
 }
 
-type agentFunc func(ctx context.Context, dir string) (review.Output, error)
+type agentFunc func(ctx context.Context, dir string) (output, error)
 
 func (f agentFunc) Start(ctx context.Context, dir string) (review.Session, error) {
 	out, err := f(ctx, dir)
@@ -268,11 +268,11 @@ func TestRunReviewWriteFailed(t *testing.T) {
 	calls := 0
 	d := reviewDeps(t, fakeAgent{calls: &calls})
 	d.agent = func(config.Config) review.Agent {
-		return agentFunc(func(_ context.Context, dir string) (review.Output, error) {
+		return agentFunc(func(_ context.Context, dir string) (output, error) {
 			if err := os.MkdirAll(filepath.Join(dir, "review.json", "x"), 0o750); err != nil {
 				t.Fatal(err)
 			}
-			return review.Output{Data: []byte(validReview), CLI: "claude 2.1.309"}, nil
+			return output{Data: []byte(validReview), CLI: "claude 2.1.309"}, nil
 		})
 	}
 	code, rec, md := runOnce(t, d)
@@ -360,8 +360,8 @@ func TestRunReviewUnsupported(t *testing.T) {
 	calls := 0
 	d := reviewDeps(t, fakeAgent{calls: &calls})
 	d.agent = func(config.Config) review.Agent {
-		return agentFunc(func(context.Context, string) (review.Output, error) {
-			return review.Output{}, &review.Failure{Code: problem.ReviewUnsupported, Message: "systemd 245 is older than 247, which the review's sandbox needs"}
+		return agentFunc(func(context.Context, string) (output, error) {
+			return output{}, &review.Failure{Code: problem.ReviewUnsupported, Message: "systemd 245 is older than 247, which the review's sandbox needs"}
 		})
 	}
 	code, rec, md := runOnce(t, d)
@@ -379,8 +379,8 @@ func TestRunReviewWarningsOnFailure(t *testing.T) {
 	d := reviewDeps(t, fakeAgent{calls: &calls})
 	restored := problem.New(problem.Warning, problem.AgentNetworkRestored, "review", "restored")
 	d.agent = func(config.Config) review.Agent {
-		return agentFunc(func(context.Context, string) (review.Output, error) {
-			return review.Output{CLI: "claude 2.1.309", Warnings: []problem.Problem{restored}},
+		return agentFunc(func(context.Context, string) (output, error) {
+			return output{CLI: "claude 2.1.309", Warnings: []problem.Problem{restored}},
 				&review.Failure{Code: problem.AgentTimeout, Message: "the review ran longer than review.timeout (1h0m0s) and was stopped"}
 		})
 	}
@@ -480,4 +480,11 @@ func TestRunAppliesReach(t *testing.T) {
 		t.Fatalf("exposure.lan needs no new review: calls %d, %+v", calls, rec.Counts)
 	}
 	check("with a trusted LAN", rec, "not_exploitable", "none")
+}
+
+// output is what a fake agent function returns: the whole review its questions are answered from.
+type output struct {
+	Data     []byte
+	CLI      string
+	Warnings []problem.Problem
 }

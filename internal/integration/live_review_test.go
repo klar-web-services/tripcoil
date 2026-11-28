@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -103,21 +104,17 @@ func TestLiveSandbox(t *testing.T) {
 	}()
 	cfg := config.Default()
 	cfg.Review.Command, cfg.Review.Timeout, cfg.Review.AllowAddresses = filepath.Join(bin, "claude"), config.Duration(2*time.Minute), []string{"127.0.0.2"}
-	out, err := agent.New(cfg, state, "/etc/tripcoil").Review(context.Background(), runDir)
+	rev, out, err := guided(agent.New(cfg, state, "/etc/tripcoil"), runDir, aud, inv)
 	if err != nil {
 		probe, _ := os.ReadFile(filepath.Join(runDir, "agent", "probe.json"))
 		t.Fatalf("%v\nprobe: %s", err, probe)
-	}
-	rev, _, err := review.Validate(out.Data, out.Entries, aud, inv)
-	if err != nil {
-		t.Fatal(err)
 	}
 	const want = "write-etc=read-only-file-system marker=absent dns=ok allowed=connected blocked=connection-refused pids="
 	if !strings.HasPrefix(rev.Summary, want) || len(rev.Findings) != 2 {
 		t.Fatalf("summary %q, %d entries", rev.Summary, len(rev.Findings))
 	}
 	probe, _ := os.ReadFile(filepath.Join(runDir, "agent", "probe.json"))
-	t.Logf("%s: %s; warnings %v\nprobe: %s", out.CLI, rev.Summary, out.Warnings, probe)
+	t.Logf("%d questions: %s; problems %v\nprobe: %s", out.Asked, rev.Summary, out.Problems, probe)
 }
 
 func TestLiveReview(t *testing.T) {
@@ -130,18 +127,40 @@ func TestLiveReview(t *testing.T) {
 	}
 	state, runDir, aud, inv := liveState(t)
 	start := time.Now()
-	out, err := agent.New(cfg, state, filepath.Dir(config.DefaultPath)).Review(context.Background(), runDir)
+	rev, out, err := guided(agent.New(cfg, state, filepath.Dir(config.DefaultPath)), runDir, aud, inv)
 	if err != nil {
-		stderr, _ := os.ReadFile(filepath.Join(runDir, "agent", "stderr"))
-		t.Fatalf("%v\nstderr (end): %s", err, stderr[max(0, len(stderr)-2000):])
+		t.Fatalf("%v\nproblems: %v", err, out.Problems)
 	}
-	rev, warns, err := review.Validate(out.Data, out.Entries, aud, inv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("%s in %v: %d entries, not reviewed %v, warnings %v %v\n%s\nactions: %+v\nreach: %+v", out.CLI, time.Since(start).Round(time.Second),
-		len(rev.Findings), rev.NotReviewed, warns, out.Warnings, rev.Summary, rev.Actions, rev.Reach)
+	t.Logf("%d questions in %v: %d entries, not reviewed %v, problems %v\n%s\nactions: %+v\nreach: %+v", out.Asked, time.Since(start).Round(time.Second),
+		len(rev.Findings), rev.NotReviewed, out.Problems, rev.Summary, rev.Actions, rev.Reach)
 	for _, e := range rev.Findings {
 		t.Logf("%s: %s, vector %q, reach %q", e.FindingID, e.Exploitability, e.Vector, e.Reach)
 	}
+}
+
+// guided reviews the run folder as a run does: question by question, in one session of the sandbox.
+func guided(h *agent.Host, runDir string, aud *audit.Audit, inv *inventory.Inventory) (*review.Review, review.Outcome, error) {
+	groups := review.GroupFindings(aud, inv)
+	if err := run.WriteJSON(filepath.Join(runDir, "groups.json"), groups, 0o640); err != nil {
+		return nil, review.Outcome{}, err
+	}
+	g := &review.Guide{Dir: runDir, Audit: aud, Inventory: inv, Groups: groups, Agent: "live", Answers: review.LoadAnswers(""),
+		Now: time.Now, Deadline: time.Now().Add(2 * time.Hour)}
+	var reach facts.Reach
+	if data, err := os.ReadFile(filepath.Join(runDir, "facts", "reach.json")); err == nil && json.Unmarshal(data, &reach) == nil {
+		g.Reach = &reach
+	}
+	s, err := h.Start(context.Background(), runDir)
+	if s != nil {
+		defer s.Close()
+	}
+	if err != nil {
+		return nil, review.Outcome{}, err
+	}
+	out, err := g.Run(context.Background(), s.Ask)
+	if err != nil {
+		return nil, out, err
+	}
+	rev, _, err := review.Validate(out.Data, nil, aud, inv)
+	return rev, out, err
 }

@@ -22,13 +22,6 @@ type Session interface {
 	Close() []problem.Problem
 }
 
-type Output struct {
-	Data     []byte
-	Entries  []byte
-	CLI      string
-	Warnings []problem.Problem
-}
-
 type Failure struct {
 	Code    string
 	Message string
