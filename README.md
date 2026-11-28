@@ -61,8 +61,8 @@ review:
   command: ""              # path to the CLI; empty: look it up on the system path
   model: ""                # passed to the CLI when set
   extraArgs: []            # appended to the CLI's arguments
-  timeout: 60m
-  maxAge: 168h             # re-review after this long even without changes
+  timeout: 60m             # for a whole review; what did not fit is asked in the next run
+  maxAge: 168h             # look upstream for fixes again after this long
   envFile: /etc/tripcoil/agent.env # root-only KEY=value lines for the CLI, such as its token
   memoryMax: 2G
   cpuQuota: 100%           # of one CPU
