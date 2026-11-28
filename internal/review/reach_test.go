@@ -327,6 +327,16 @@ func TestPromptExplainsRouteLimitsAndTheSummary(t *testing.T) {
 	}
 }
 
+// What the firewall drops is read by Tripcoil where the rules settle it, not anew by every review.
+func TestPromptTakesTheFirewallFromTheFacts(t *testing.T) {
+	for _, want := range []string{"a socket's `dropped` names the interfaces", "Where a socket has `dropped`", "never call the port open on an interface that `dropped` names",
+		"A socket without `dropped` is not settled either way", "a drop that comes first wins over an accept after it", "`DOCKER-USER` comes before Docker's own accept rules"} {
+		if !strings.Contains(Prompt, want) {
+			t.Errorf("the prompt lacks %q", want)
+		}
+	}
+}
+
 // Whether data from a source the owner chose is an attack is settled once, not anew by every review.
 func TestPromptSettlesContentFromChosenSources(t *testing.T) {
 	for _, want := range []string{"takes data from anyone in normal use", "only from sources the owner chose", "needs one of those sources to turn hostile", "that is `conditional`"} {
