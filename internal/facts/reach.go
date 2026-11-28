@@ -3,6 +3,9 @@ package facts
 import (
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -37,8 +40,9 @@ func wider(a, b string) string {
 }
 
 // Reach is facts/reach.json: the default reach of each item that has a socket or a published port
-// or that a proxy or tunnel routes to, judged by the bind addresses and by facts/routes.json. It
-// ignores the firewall and a proxy's own rules, and is never enough to lower a finding.
+// or that a proxy or tunnel routes to, judged by the bind addresses, by the firewall where its rules
+// settle it, and by facts/routes.json. It ignores a proxy's own rules, and is never enough to lower
+// a finding.
 type Reach struct {
 	Items []ItemReach `json:"items"`
 	// Routers are the proxies and tunnels that run here, with the place each takes requests from. One
@@ -78,41 +82,60 @@ type ReachSocket struct {
 	Address   string `json:"address"`
 	Port      int    `json:"port"`
 	Published bool   `json:"published,omitempty"`
-	Reach     string `json:"reach"`
+	// Dropped are the interfaces on which the firewall certainly drops a new connection to it; Reach
+	// leaves them out. Without it the firewall is not settled: it may still close the port.
+	Dropped []string `json:"dropped,omitempty"`
+	Reach   string   `json:"reach"`
 }
 
 // reachOf is the reach a socket bound to address has: by the interface that carries the address, or,
 // for the wildcard and an address on no interface, the widest over the interfaces that are up.
 func (a Addresses) reachOf(address string) string {
+	reach, _ := a.reachPast(address, nil)
+	return reach
+}
+
+// reachPast is reachOf without the interfaces on which the socket is dropped, which it names. Only
+// a socket on every address is narrowed: one on a single address is also reached through the
+// machine's other interfaces.
+func (a Addresses) reachPast(address string, dropped func(i Interface, v6 bool) bool) (string, []string) {
 	ip, err := netip.ParseAddr(address)
 	if err == nil {
 		ip = ip.Unmap()
 		if ip.IsLoopback() {
-			return ReachLocalhost
+			return ReachLocalhost, nil
 		}
 		for _, i := range a.Interfaces {
 			for _, ad := range i.Addresses {
 				if p, err := netip.ParsePrefix(ad.Address); err == nil && p.Addr() == ip {
-					return a.reachThrough(i, ad.Class)
+					return a.reachThrough(i, ad.Class), nil
 				}
 			}
 		}
 	}
 	v4Only := err == nil && ip.IsUnspecified() && ip.Is4()
 	out := ReachLocalhost
+	var names []string
 	for _, i := range a.Interfaces {
 		if !i.Up {
 			continue
 		}
+		through, v4, v6 := ReachLocalhost, false, false
 		for _, ad := range i.Addresses {
 			p, err := netip.ParsePrefix(ad.Address)
 			if err != nil || (v4Only && !p.Addr().Is4()) {
 				continue
 			}
-			out = wider(out, a.reachThrough(i, ad.Class))
+			through = wider(through, a.reachThrough(i, ad.Class))
+			v4, v6 = v4 || p.Addr().Is4(), v6 || !p.Addr().Is4()
 		}
+		if dropped != nil && through != ReachLocalhost && (!v4 || dropped(i, false)) && (!v6 || dropped(i, true)) {
+			names = append(names, i.Name)
+			continue
+		}
+		out = wider(out, through)
 	}
-	return out
+	return out, names
 }
 
 func (a Addresses) reachThrough(i Interface, class string) string {
@@ -143,27 +166,41 @@ func (c collector) reach(n Network, conts []Container, a Addresses, routes Route
 				s.Reach = ReachInternet
 			}
 		}
-		if !slices.Contains(r.Sockets, s) {
+		if !slices.ContainsFunc(r.Sockets, func(o ReachSocket) bool { return reflect.DeepEqual(o, s) }) {
 			r.Sockets = append(r.Sockets, s)
 		}
 		r.Default = wider(r.Default, s.Reach)
 	}
+	var bridges []string
+	for _, i := range a.Interfaces {
+		if i.ContainerBridge {
+			bridges = append(bridges, i.Name)
+		}
+	}
+	// An interface that is part of a bridge, a bond or a VRF is not what the firewall's rules see.
+	socket := func(s ReachSocket) ReachSocket {
+		s.Reach, s.Dropped = a.reachPast(s.Address, func(i Interface, v6 bool) bool {
+			_, err := os.Lstat(filepath.Join(c.d.Root, "sys/class/net", i.Name, "master"))
+			return err != nil && c.nft.drops(i.Name, v6, s.Proto, s.Port, s.Published, bridges)
+		})
+		return s
+	}
 	for _, s := range n.Exposed() {
 		for _, item := range s.Items {
-			add(item, ReachSocket{Proto: s.Proto, Address: s.Address, Port: s.Port, Reach: a.reachOf(s.Address)}, s.Port)
+			add(item, socket(ReachSocket{Proto: s.Proto, Address: s.Address, Port: s.Port}), s.Port)
 		}
 	}
 	for _, ct := range conts {
 		for _, p := range ct.Ports {
 			if p.HostPort > 0 {
-				add(ct.Item, ReachSocket{Proto: p.Protocol, Address: p.IP, Port: p.HostPort, Published: true, Reach: a.reachOf(p.IP)}, p.HostPort)
+				add(ct.Item, socket(ReachSocket{Proto: p.Protocol, Address: p.IP, Port: p.HostPort, Published: true}), p.HostPort)
 			}
 		}
 	}
 
 	for _, ct := range conts {
 		for _, p := range ct.MeshPorts { // Swarm's routing mesh publishes these on every address of every node
-			add(ct.Item, ReachSocket{Proto: p.Protocol, Port: p.HostPort, Published: true, Reach: a.reachOf("")}, p.HostPort)
+			add(ct.Item, socket(ReachSocket{Proto: p.Protocol, Port: p.HostPort, Published: true}), p.HostPort)
 		}
 	}
 

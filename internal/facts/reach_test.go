@@ -469,3 +469,54 @@ func TestCollectWritesReach(t *testing.T) {
 		t.Errorf("addresses.json: %+v", a)
 	}
 }
+
+// A server whose owner closed the panel's port on both network cards: the port is the tailnet's, for
+// the container that publishes it and for Docker's own listener.
+func TestReachPastTheFirewall(t *testing.T) {
+	server := Addresses{Cloud: true, Interfaces: []Interface{
+		{Name: "docker0", Kind: KindBridge, Up: true, ContainerBridge: true, Addresses: []Address{{"172.17.0.1/16", ClassPrivate}}},
+		{Name: "docker_gwbridge", Kind: KindBridge, Up: true, ContainerBridge: true, Addresses: []Address{{"172.18.0.1/16", ClassPrivate}}},
+		{Name: "enp7s0", Kind: KindEthernet, Up: true, Addresses: []Address{{"10.0.0.2/32", ClassPrivate}, {"fe80::1/64", ClassLinkLocal}}},
+		{Name: "eth0", Kind: KindEthernet, Up: true, Addresses: []Address{{"203.0.113.5/32", ClassGlobal}, {"2001:db8::5/64", ClassGlobal}, {"fe80::2/64", ClassLinkLocal}}},
+		{Name: "lo", Kind: KindLoopback, Up: true, Addresses: []Address{{"127.0.0.1/8", ClassLoopback}, {"::1/128", ClassLoopback}}},
+		{Name: "tailscale0", Kind: KindTunnel, Up: true, Tailnet: true, Addresses: []Address{{"100.64.0.7/32", ClassCGNAT}, {"fd7a:115c:a1e0::7/128", ClassPrivate}}},
+	}}
+	n := Network{Sockets: []Socket{
+		{Proto: "tcp", Address: "0.0.0.0", Port: 3000, Items: []string{"proc:docker"}},
+		{Proto: "tcp", Address: "::", Port: 3000, Items: []string{"proc:docker"}},
+		{Proto: "tcp", Address: "0.0.0.0", Port: 22, Items: []string{"proc:sshd"}},
+		{Proto: "tcp", Address: "10.0.0.2", Port: 3000, Items: []string{"proc:one"}},
+	}}
+	conts := []Container{
+		{Item: "container:panel", Ports: []inventory.Port{{IP: "0.0.0.0", HostPort: 3000, ContainerPort: 3000, Protocol: "tcp"}, {IP: "::", HostPort: 3000, ContainerPort: 3000, Protocol: "tcp"}}},
+		{Item: "container:proxy", Ports: []inventory.Port{{IP: "0.0.0.0", HostPort: 443, ContainerPort: 443, Protocol: "tcp"}}},
+	}
+	root := t.TempDir()
+	c := collector{ctx: context.Background(), d: Deps{Root: root}, inv: &inventory.Inventory{}, nft: parseNft(dockerTailscaleFirewall(t))}
+	r := c.reach(n, conts, server, Routes{})
+	want := map[string]string{"container:panel": "tailnet direct", "proc:docker": "tailnet direct", "proc:sshd": "internet direct",
+		"container:proxy": "internet direct", "proc:one": "internet direct"} // a socket on one address is reached through the other interfaces too
+	if got := summary(r); !reflect.DeepEqual(got, want) {
+		t.Errorf("\n got %v\nwant %v", got, want)
+	}
+	for _, i := range r.Items {
+		for _, s := range i.Sockets {
+			closed := s.Port == 3000 && i.Item != "proc:one"
+			if closed != reflect.DeepEqual(s.Dropped, []string{"enp7s0", "eth0"}) || !closed && s.Dropped != nil {
+				t.Errorf("%s %s:%d: dropped %v", i.Item, s.Address, s.Port, s.Dropped)
+			}
+		}
+	}
+
+	// A network card inside a bridge is not the interface the rules see.
+	write(t, root, "sys/class/net/eth0/master", "")
+	r = c.reach(n, conts, server, Routes{})
+	if got := summary(r)["container:panel"]; got != "internet direct" {
+		t.Errorf("a network card inside a bridge: %s", got)
+	}
+	c.d.Root, c.nft = t.TempDir(), nil
+	r = c.reach(n, conts, server, Routes{})
+	if got := summary(r)["container:panel"]; got != "internet direct" || r.Items[0].Sockets[0].Dropped != nil {
+		t.Errorf("without rules Tripcoil can read: %s, %+v", got, r.Items[0].Sockets)
+	}
+}

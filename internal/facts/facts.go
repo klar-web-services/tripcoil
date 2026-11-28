@@ -55,6 +55,8 @@ type collector struct {
 	inv    *inventory.Inventory
 	itemOf map[int]string
 	sshdT  string
+	// nft is the firewall as far as Tripcoil reads it itself; nil when it says nothing.
+	nft *nftRuleset
 }
 
 func Collect(ctx context.Context, d Deps, inv *inventory.Inventory, runDir string) (*Index, error) {
@@ -88,6 +90,9 @@ func Collect(ctx context.Context, d Deps, inv *inventory.Inventory, runDir strin
 	fw, err := c.firewall()
 	if err := add("firewall.txt", err, func() error { return writeText("firewall.txt", fw) }); err != nil {
 		return nil, err
+	}
+	if err == nil {
+		c.nft = parseNft(fw)
 	}
 	procs, err := c.processes()
 	if err := add("processes.json", err, func() error { return writeJSON("processes.json", procs) }); err != nil {

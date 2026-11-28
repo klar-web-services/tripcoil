@@ -1,0 +1,201 @@
+### nft -s list ruleset
+table ip nat {
+	chain DOCKER {
+		iifname != "docker_gwbridge" tcp dport 3000 counter dnat to 172.18.0.3:3000
+		iifname != "docker0" tcp dport 80 counter dnat to 172.17.0.2:80
+		iifname != "docker0" tcp dport 443 counter dnat to 172.17.0.2:443
+		iifname != "docker0" udp dport 443 counter dnat to 172.17.0.2:443
+	}
+
+	chain PREROUTING {
+		type nat hook prerouting priority dstnat; policy accept;
+		fib daddr type local counter jump DOCKER
+	}
+
+	chain OUTPUT {
+		type nat hook output priority dstnat; policy accept;
+		ip daddr != 127.0.0.0/8 fib daddr type local counter jump DOCKER
+	}
+
+	chain POSTROUTING {
+		type nat hook postrouting priority srcnat; policy accept;
+		counter jump ts-postrouting
+		ip saddr 172.17.0.0/16 oifname != "docker0" counter masquerade
+		ip saddr 172.18.0.0/16 oifname != "docker_gwbridge" counter masquerade
+	}
+
+	chain ts-postrouting {
+	}
+}
+table ip filter {
+	chain DOCKER {
+		ip daddr 172.17.0.2 iifname != "docker0" oifname "docker0" udp dport 443 counter accept
+		ip daddr 172.17.0.2 iifname != "docker0" oifname "docker0" tcp dport 443 counter accept
+		ip daddr 172.17.0.2 iifname != "docker0" oifname "docker0" tcp dport 80 counter accept
+		ip daddr 172.18.0.3 iifname "docker_gwbridge" oifname "docker_gwbridge" tcp dport 3000 ct original daddr != 172.18.0.3 counter accept
+		ip daddr 172.18.0.3 iifname != "docker_gwbridge" oifname "docker_gwbridge" tcp dport 3000 counter accept
+		iifname != "docker_gwbridge" oifname "docker_gwbridge" counter drop
+		iifname != "docker0" oifname "docker0" counter drop
+	}
+
+	chain DOCKER-FORWARD {
+		counter jump DOCKER-CT
+		counter jump DOCKER-INTERNAL
+		counter jump DOCKER-BRIDGE
+		iifname "docker_gwbridge" oifname "docker_gwbridge" counter drop
+		iifname "docker_gwbridge" oifname != "docker_gwbridge" counter accept
+		iifname "docker0" counter accept
+	}
+
+	chain DOCKER-BRIDGE {
+		oifname "docker_gwbridge" counter jump DOCKER
+		oifname "docker0" counter jump DOCKER
+	}
+
+	chain DOCKER-CT {
+		oifname "docker_gwbridge" ct state related,established counter accept
+		oifname "docker0" ct state related,established counter accept
+	}
+
+	chain DOCKER-INTERNAL {
+	}
+
+	chain FORWARD {
+		type filter hook forward priority filter; policy drop;
+		counter jump ts-forward
+		counter jump DOCKER-USER
+		counter jump DOCKER-FORWARD
+	}
+
+	chain DOCKER-USER {
+		iifname "enp7s0" ip protocol tcp ct original proto-dst 3000 counter drop
+		iifname "eth0" ip protocol tcp ct original proto-dst 3000 counter drop
+	}
+
+	chain ts-input {
+		ip saddr 100.64.0.7 iifname "lo" counter accept
+		iifname "tailscale0" counter accept
+		udp dport 41641 counter accept
+		ip saddr 100.115.92.0/23 iifname != "tailscale0" counter return
+		ip saddr 100.64.0.0/10 iifname != "tailscale0" counter drop
+	}
+
+	chain ts-forward {
+		iifname "tailscale0" counter meta mark set mark and 0xff00ffff xor 0x40000
+		meta mark & 0x00ff0000 == 0x00040000 counter accept
+		ip saddr 100.64.0.0/10 oifname "tailscale0" counter drop
+		oifname "tailscale0" counter accept
+	}
+
+	chain INPUT {
+		type filter hook input priority filter; policy accept;
+		iifname "enp7s0" tcp dport 3000 counter drop
+		iifname "eth0" tcp dport 3000 counter drop
+		counter jump ts-input
+	}
+}
+table ip6 nat {
+	chain DOCKER {
+	}
+
+	chain PREROUTING {
+		type nat hook prerouting priority dstnat; policy accept;
+		fib daddr type local counter jump DOCKER
+	}
+
+	chain OUTPUT {
+		type nat hook output priority dstnat; policy accept;
+		ip6 daddr != ::1 fib daddr type local counter jump DOCKER
+	}
+
+	chain ts-postrouting {
+	}
+
+	chain POSTROUTING {
+		type nat hook postrouting priority srcnat; policy accept;
+		counter jump ts-postrouting
+	}
+}
+table ip6 filter {
+	chain DOCKER {
+	}
+
+	chain DOCKER-FORWARD {
+		counter jump DOCKER-CT
+		counter jump DOCKER-INTERNAL
+		counter jump DOCKER-BRIDGE
+	}
+
+	chain DOCKER-BRIDGE {
+	}
+
+	chain DOCKER-CT {
+	}
+
+	chain DOCKER-INTERNAL {
+	}
+
+	chain FORWARD {
+		type filter hook forward priority filter; policy accept;
+		counter jump ts-forward
+		counter jump DOCKER-USER
+		counter jump DOCKER-FORWARD
+	}
+
+	chain DOCKER-USER {
+		iifname "enp7s0" meta l4proto tcp ct original proto-dst 3000 counter drop
+		iifname "eth0" meta l4proto tcp ct original proto-dst 3000 counter drop
+	}
+
+	chain ts-input {
+		ip6 saddr fd7a:115c:a1e0::7 iifname "lo" counter accept
+		iifname "tailscale0" counter accept
+		udp dport 41641 counter accept
+	}
+
+	chain ts-forward {
+		iifname "tailscale0" counter meta mark set mark and 0xff00ffff xor 0x40000
+		meta mark & 0x00ff0000 == 0x00040000 counter accept
+		oifname "tailscale0" counter accept
+	}
+
+	chain INPUT {
+		type filter hook input priority filter; policy accept;
+		iifname "enp7s0" tcp dport 3000 counter drop
+		iifname "eth0" tcp dport 3000 counter drop
+		counter jump ts-input
+	}
+}
+table ip raw {
+	chain PREROUTING {
+		type filter hook prerouting priority raw; policy accept;
+		ip daddr 172.18.0.2 iifname != "docker_gwbridge" counter drop
+		ip daddr 172.18.0.4 iifname != "docker_gwbridge" counter drop
+		ip daddr 172.18.0.5 iifname != "docker_gwbridge" counter drop
+		ip daddr 172.18.0.3 iifname != "docker_gwbridge" counter drop
+		ip daddr 172.17.0.2 iifname != "docker0" counter drop
+		ip daddr 172.18.0.6 iifname != "docker_gwbridge" counter drop
+	}
+}
+table ip mangle {
+	chain PREROUTING {
+		type filter hook prerouting priority mangle; policy accept;
+		ct state related,established ct mark and 0xff0000 != 0x0 counter meta mark set ct mark and 0xff0000
+	}
+
+	chain OUTPUT {
+		type route hook output priority mangle; policy accept;
+		ct state new meta mark & 0x00ff0000 != 0x00000000 counter ct mark set mark and 0xff0000
+	}
+}
+table ip6 mangle {
+	chain PREROUTING {
+		type filter hook prerouting priority mangle; policy accept;
+		ct state related,established ct mark and 0xff0000 != 0x0 counter meta mark set ct mark and 0xff0000
+	}
+
+	chain OUTPUT {
+		type route hook output priority mangle; policy accept;
+		ct state new meta mark & 0x00ff0000 != 0x00000000 counter ct mark set mark and 0xff0000
+	}
+}
