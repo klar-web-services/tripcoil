@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/klar-web-services/tripcoil/internal/audit"
@@ -75,37 +77,51 @@ func (r *reviewRun) run(ctx context.Context) (*review.Review, string) {
 		rec.Stages["review"] = run.StageSkipped
 		return nil, "--no-review"
 	}
-	now := r.d.now()
-	prev := review.LastReviewed(r.d.stateDir)
-	if review.NeedsReview(prev, rec.Fingerprint, now, time.Duration(r.cfg.Review.MaxAge), r.force) == "" {
-		rev := review.Carry(prev.Review, r.aud, r.inv)
-		r.applyReach(rev)
-		if err := run.WriteJSON(filepath.Join(r.dir, "review.json"), rev, 0o640); err != nil {
-			rec.Add(problem.New(problem.Error, problem.RunFolderUnwritable, "", "cannot write review.json: %v", err))
-			rec.Stages["review"] = run.StageFailed
-			return nil, "review.json could not be written"
-		}
-		rec.CarriedFrom, rec.ReviewedAt = prev.RunID, prev.Record.ReviewedAt
-		rec.Stages["review"] = run.StageOK
-		r.cli = prev.Record.Versions["agentCli"]
-		for _, k := range []string{"agentCli", "model"} {
-			if v := prev.Record.Versions[k]; v != "" {
-				rec.Versions[k] = v
-			}
-		}
-		countReview(rec, rev)
-		return rev, ""
-	}
 	agent := r.d.agent(r.cfg)
 	if agent == nil {
 		rec.Stages["review"] = run.StageSkipped
 		return nil, notInBuild
 	}
-	if err := run.WriteJSON(filepath.Join(r.dir, "groups.json"), review.GroupFindings(r.aud, r.inv), 0o640); err != nil {
+	groups := review.GroupFindings(r.aud, r.inv)
+	if err := run.WriteJSON(filepath.Join(r.dir, "groups.json"), groups, 0o640); err != nil {
 		rec.Add(problem.New(problem.Error, problem.RunFolderUnwritable, "", "cannot write groups.json: %v", err))
 	}
-	out, err := agent.Review(ctx, r.dir)
-	rec.Add(out.Warnings...)
+	// The review is a row of questions (review.Guide). The answers of earlier runs are kept, so only
+	// what changed is asked, and the sandbox starts with the first question that is.
+	answers := review.LoadAnswers(filepath.Join(r.d.stateDir, review.AnswersFile))
+	guide := &review.Guide{Dir: r.dir, Audit: r.aud, Inventory: r.inv, Groups: groups, Reach: r.reach, Firewall: "missing", Context: r.context(in),
+		Agent: r.cfg.Review.Agent, Model: r.cfg.Review.Model, Answers: answers, Force: r.force, Now: r.d.now,
+		MaxAge: time.Duration(r.cfg.Review.MaxAge), Deadline: r.d.now().Add(time.Duration(r.cfg.Review.Timeout))}
+	if in.Firewall != nil {
+		guide.Firewall = fingerprint.NormalizeFirewall(*in.Firewall)
+	}
+	var routes facts.Routes
+	if r.fact("routes.json", &routes) {
+		guide.Routes = &routes
+	}
+	var session review.Session
+	out, err := guide.Run(ctx, func(name, prompt string, schema []byte) ([]byte, error) {
+		if session == nil {
+			s, err := agent.Start(ctx, r.dir)
+			if s != nil {
+				session = s
+				if v := s.Version(); v != "" {
+					rec.Versions["agentCli"], r.cli = v, v
+				}
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		return session.Ask(name, prompt, schema)
+	})
+	if session != nil {
+		rec.Add(session.Close()...)
+	}
+	rec.Add(out.Problems...)
+	if serr := answers.Save(); serr != nil {
+		rec.Add(problem.New(problem.Warning, problem.RunFolderUnwritable, "review", "cannot keep the review's answers for the next run: %v", serr))
+	}
 	if ctx.Err() != nil {
 		rec.Interrupt(r.d.now(), "review")
 		return nil, ""
@@ -116,16 +132,21 @@ func (r *reviewRun) run(ctx context.Context) (*review.Review, string) {
 		rec.Stages["review"] = run.StageSkipped
 		return nil, "no AI review: " + unsupported.Message
 	}
-	if out.CLI != "" {
-		rec.Versions["agentCli"], r.cli = out.CLI, out.CLI
-	}
-	if r.cfg.Review.Model != "" {
+	prev := review.LastReviewed(r.d.stateDir)
+	if out.Asked == 0 && prev != nil {
+		r.cli = prev.Record.Versions["agentCli"]
+		for _, k := range []string{"agentCli", "model"} {
+			if v := prev.Record.Versions[k]; v != "" {
+				rec.Versions[k] = v
+			}
+		}
+	} else if r.cfg.Review.Model != "" {
 		rec.Versions["model"] = r.cfg.Review.Model
 	}
 	var rev *review.Review
 	if err == nil {
 		var warns []problem.Problem
-		rev, warns, err = review.Validate(out.Data, out.Entries, r.aud, r.inv)
+		rev, warns, err = review.Validate(out.Data, nil, r.aud, r.inv)
 		rec.Add(warns...)
 		if errors.Is(err, review.ErrInvalid) {
 			err = &review.Failure{Code: problem.AgentOutputInvalid, Message: err.Error()}
@@ -147,10 +168,56 @@ func (r *reviewRun) run(ctx context.Context) (*review.Review, string) {
 		rec.Stages["review"] = run.StageFailed
 		return nil, "review.json could not be written"
 	}
-	rec.Reviewed, rec.ReviewedAt = true, r.d.now().UTC()
+	if out.Asked == 0 && prev != nil {
+		rec.CarriedFrom, rec.ReviewedAt = prev.RunID, prev.Record.ReviewedAt
+	} else {
+		rec.Reviewed, rec.ReviewedAt = true, r.d.now().UTC()
+	}
 	rec.Stages["review"] = run.StageOK
 	countReview(rec, rev)
 	return rev, ""
+}
+
+// context names, as a hash, what else of the machine a judgement about some items rests on: the
+// accounts, sshd, the kernel's settings, and the items' own sockets, ports and container settings.
+func (r *reviewRun) context(in fingerprint.Input) func(items []string) string {
+	known := map[string]string{}
+	return func(items []string) string {
+		id := strings.Join(items, "\x00")
+		if sum, ok := known[id]; ok {
+			return sum
+		}
+		part := fingerprint.Input{SSHD: in.SSHD, Users: in.Users, Kernel: in.Kernel}
+		if in.Inventory != nil {
+			inv := inventory.Inventory{}
+			for _, it := range in.Inventory.Items {
+				if slices.Contains(items, it.ID) {
+					inv.Items = append(inv.Items, it)
+				}
+			}
+			part.Inventory = &inv
+		}
+		if in.Network != nil {
+			net := facts.Network{LocalPortRangeStart: in.Network.LocalPortRangeStart}
+			for _, s := range in.Network.Sockets {
+				if slices.ContainsFunc(s.Items, func(it string) bool { return slices.Contains(items, it) }) {
+					net.Sockets = append(net.Sockets, s)
+				}
+			}
+			part.Network = &net
+		}
+		if in.Containers != nil {
+			var conts []facts.Container
+			for _, c := range *in.Containers {
+				if slices.Contains(items, c.Item) {
+					conts = append(conts, c)
+				}
+			}
+			part.Containers = &conts
+		}
+		known[id] = fingerprint.Compute(part)
+		return known[id]
+	}
 }
 
 // applyReach lowers the findings that need a connection nobody outside can make (review.ApplyReach)

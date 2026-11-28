@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/klar-web-services/tripcoil/internal/review/reviewtest"
 )
 
 func main() {
@@ -48,7 +50,13 @@ func main() {
 	if strings.Contains(strings.Join(os.Args, " "), "This is a connectivity check.") {
 		out = []byte(`{"ok":true}`)
 	} else {
-		out, _ = json.Marshal(review())
+		// A question of the guided review, answered from the stub's whole review.
+		whole, _ := json.Marshal(review())
+		var err error
+		if out, err = reviewtest.Answer(".", strings.Join(os.Args, " "), whole); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	if name == "codex" {
 		fmt.Println(string(out))
@@ -146,12 +154,10 @@ func review() map[string]any {
 	}
 	findings := []map[string]any{}
 	file := []byte("not an entry\n")
-	for i, f := range aud.Findings {
-		if i == 0 { // the output's entry has every key of the schema; the file's entries lack the two a script may forget
-			e := entry(f.ID, "stub review")
-			e["vector"], e["reach"] = "content", nil
-			findings = append(findings, e)
-		}
+	for _, f := range aud.Findings {
+		e := entry(f.ID, "stub review")
+		e["vector"], e["reach"] = "content", nil
+		findings = append(findings, e)
 		line, _ := json.Marshal(entry(f.ID, "stub review in the file"))
 		file = append(append(file, line...), '\n')
 	}

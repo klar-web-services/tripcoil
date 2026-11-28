@@ -63,8 +63,51 @@ func New(cfg config.Config, stateDir, configDir string) *Host {
 
 const probeTimeout = 2 * time.Minute
 
-func (h *Host) Review(ctx context.Context, runDir string) (review.Output, error) {
-	return h.session(ctx, runDir, filepath.Base(runDir), review.Prompt, review.Schema)
+func (h *Host) Review(ctx context.Context, runDir string) (out review.Output, _ error) {
+	s, err := h.Open(ctx, runDir, filepath.Base(runDir))
+	if s == nil {
+		return out, err
+	}
+	defer func() { out.Warnings = append(s.Close(), out.Warnings...) }()
+	out.CLI = s.CLI
+	if err != nil {
+		return out, err
+	}
+	data, ran, err := s.ask("agent", review.Prompt, review.Schema)
+	if ran {
+		entries, rerr := readEntries(s.home, review.EntriesFile, review.MaxEntriesFile)
+		if rerr != nil {
+			out.Warnings = append(out.Warnings, problem.New(problem.Warning, problem.ReviewEntriesDropped, "review",
+				"the agent's %s was ignored: %v", review.EntriesFile, rerr))
+		}
+		if entries != nil {
+			if err := os.WriteFile(filepath.Join(s.agentDir, review.EntriesFile), entries, 0o600); err != nil {
+				out.Warnings = append(out.Warnings, problem.New(problem.Warning, problem.RunFolderUnwritable, "review",
+					"cannot keep a copy of the agent's %s: %v", review.EntriesFile, err))
+			}
+		}
+		out.Entries = entries
+	}
+	out.Data = data
+	return out, err
+}
+
+// Start opens the session of a run's review.
+func (h *Host) Start(ctx context.Context, runDir string) (review.Session, error) {
+	s, err := h.Open(ctx, runDir, filepath.Base(runDir))
+	if s == nil {
+		return nil, err
+	}
+	return s, err
+}
+
+func (s *Session) Version() string { return s.CLI }
+
+// Ask puts one question of a guided review to the agent, in the sandbox of a review that Open
+// prepared for this run folder.
+func (s *Session) Ask(name, prompt string, schema []byte) ([]byte, error) {
+	data, _, err := s.ask(name, prompt, schema)
+	return data, err
 }
 
 const (
@@ -73,165 +116,217 @@ const (
 )
 
 func (h *Host) Check(ctx context.Context, runDir string) (string, error) {
-	out, err := h.session(ctx, runDir, "doctor", checkPrompt, []byte(checkSchema))
+	s, err := h.Open(ctx, runDir, "doctor")
+	if s == nil {
+		return "", err
+	}
+	defer s.Close()
 	if err != nil {
-		return out.CLI, err
+		return s.CLI, err
+	}
+	data, _, err := s.ask("agent", checkPrompt, []byte(checkSchema))
+	if err != nil {
+		return s.CLI, err
 	}
 	var r struct {
 		OK bool `json:"ok"`
 	}
-	if json.Unmarshal(out.Data, &r) != nil || !r.OK {
-		return out.CLI, fail(problem.AgentOutputInvalid, "the CLI answered the check with %q instead of {\"ok\":true}", lastLine(out.Data))
+	if json.Unmarshal(data, &r) != nil || !r.OK {
+		return s.CLI, fail(problem.AgentOutputInvalid, "the CLI answered the check with %q instead of {\"ok\":true}", lastLine(data))
 	}
-	return out.CLI, nil
+	return s.CLI, nil
 }
 
-func (h *Host) session(ctx context.Context, runDir, name, prompt string, schema []byte) (out review.Output, _ error) {
+// Session is the sandbox prepared for one review: the agent's user, its network table, and the
+// probe that showed the sandbox holds. Each question runs the CLI anew in an emptied home, so no
+// question sees what an earlier one left. Close it, whatever Open returned.
+type Session struct {
+	h        *Host
+	ad       Adapter
+	sb       sandbox.Sandbox
+	base     sandbox.Spec
+	cli, id  string
+	agentDir string
+	home     string
+	size     int64
+	parent   context.Context
+	ctx      context.Context
+	closers  []func()
+	warnings func() []problem.Problem
+	left     []problem.Problem
+	asked    bool
+	// CLI is the agent CLI and its version.
+	CLI string
+}
+
+// Close ends the review's sandbox and returns what went wrong beside the answers.
+func (s *Session) Close() []problem.Problem {
+	for i := len(s.closers) - 1; i >= 0; i-- {
+		s.closers[i]()
+	}
+	s.closers = nil
+	var out []problem.Problem
+	if s.warnings != nil {
+		out = s.warnings()
+	}
+	return append(out, s.left...)
+}
+
+func (s *Session) stopped(err error) error {
+	if s.parent.Err() != nil {
+		return s.parent.Err()
+	}
+	if c := context.Cause(s.ctx); c != nil {
+		return c
+	}
+	return err
+}
+
+// Open returns a nil session only when nothing was started.
+func (h *Host) Open(ctx context.Context, runDir, name string) (*Session, error) {
 	ad := For(h.cfg.Review.Agent)
 	sb, stopLeftovers, err := h.d.platform()
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	cli, err := h.d.findCLI(h.cfg.Review.Command, h.cfg.Review.Agent)
 	if err != nil {
-		return out, fail(problem.AgentMissing, "%v", err)
+		return nil, fail(problem.AgentMissing, "%v", err)
 	}
 	u, err := h.d.user()
 	if err != nil {
-		return out, fail(problem.AgentSandbox, "%v", err)
+		return nil, fail(problem.AgentSandbox, "%v", err)
 	}
 	if stopLeftovers != nil {
 		if err := stopLeftovers(); err != nil {
-			return out, fail(problem.AgentSandbox, "%v", err)
+			return nil, fail(problem.AgentSandbox, "%v", err)
 		}
 	}
 	agentDir := filepath.Join(runDir, "agent")
 	if err := os.Mkdir(agentDir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return out, &review.Failure{Code: problem.RunFolderUnwritable, Message: err.Error()}
+		return nil, &review.Failure{Code: problem.RunFolderUnwritable, Message: err.Error()}
 	}
 	base := sandbox.Spec{StateDir: h.stateDir, ConfigDir: h.configDir, RunDir: runDir, User: u, EnvFile: h.cfg.Review.EnvFile,
 		MemoryMax: h.cfg.Review.MemoryMax, CPUQuota: h.cfg.Review.CPUQuota}
 	// The home is a tmpfs of at most review.memoryMax, whose pages count against the agent's
 	// memory cap: on the state folder's disk, the agent could fill the host's disk.
-	home := base.Home()
 	size, err := sandbox.Bytes(h.cfg.Review.MemoryMax)
 	if err != nil {
-		return out, fail(problem.AgentSandbox, "%v", err)
+		return nil, fail(problem.AgentSandbox, "%v", err)
 	}
-	h.d.unmount(home)
-	mount := func(dir string) error { return h.d.mount(dir, size, u.UID, u.GID) }
-	if err := ResetHome(home, filepath.Join(h.configDir, "agent-home"), int(u.UID), int(u.GID), mount); err != nil {
-		h.d.unmount(home)
-		return out, fail(problem.AgentSandbox, "cannot prepare the agent's home %s: %v", home, err)
+	s := &Session{h: h, ad: ad, sb: sb, base: base, cli: cli, id: name, agentDir: agentDir, home: base.Home(), size: size, parent: ctx, ctx: ctx}
+	if err := s.resetHome(); err != nil {
+		h.d.unmount(s.home)
+		return nil, err
 	}
-	defer func() {
-		h.d.unmount(home)
-		os.RemoveAll(home)
-	}()
-	// The adapter's files go in before anything runs as the agent, so no link or pipe it made
-	// can be in their way.
-	in := Inputs{Prompt: prompt, Schema: schema, Home: home, Model: h.cfg.Review.Model, Extra: h.cfg.Review.ExtraArgs}
-	for name, data := range ad.Files(in) {
-		if err := writeNew(filepath.Join(home, name), data); err != nil {
-			return out, fail(problem.AgentSandbox, "cannot prepare the agent's home: %v", err)
-		}
-	}
+	s.closers = append(s.closers, func() {
+		h.d.unmount(s.home)
+		os.RemoveAll(s.home)
+	})
 
 	policy, err := h.policy(u)
 	if err != nil {
-		return out, fail(problem.AgentSandbox, "%v", err)
+		return s, fail(problem.AgentSandbox, "%v", err)
 	}
 	if err := h.d.apply(policy); err != nil {
-		return out, fail(problem.AgentSandbox, "cannot write the agent's network table (nftables): %v", err)
+		return s, fail(problem.AgentSandbox, "cannot write the agent's network table (nftables): %v", err)
 	}
-	defer func() {
+	s.closers = append(s.closers, func() {
 		// No unit of this review may outlive its network table: one that cannot be stopped keeps it.
 		if stopLeftovers != nil {
 			if err := stopLeftovers(); err != nil {
-				out.Warnings = append(out.Warnings, problem.New(problem.Warning, problem.AgentUnitLeft, "review",
+				s.left = append(s.left, problem.New(problem.Warning, problem.AgentUnitLeft, "review",
 					"a unit of the review could not be stopped, so the agent's network table stays in place: %v", err))
 				return
 			}
 		}
 		h.d.remove()
-	}()
+	})
 	rctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	warnings := h.watchNetwork(rctx, cancel, policy)
-	var entryWarns []problem.Problem
-	defer func() { out.Warnings = append(warnings(), entryWarns...) }()
-	stopped := func(err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if c := context.Cause(rctx); c != nil {
-			return c
-		}
-		return err
-	}
+	s.ctx = rctx
+	s.warnings = h.watchNetwork(rctx, cancel, policy)
+	s.closers = append(s.closers, func() { cancel(nil) })
 
-	id := name
-	if err := h.probe(rctx, sb, base, id, agentDir, policy); err != nil {
-		return out, stopped(err)
+	if err := h.probe(rctx, sb, base, name, agentDir, policy); err != nil {
+		return s, s.stopped(err)
 	}
 	var ver, verErr tail
 	vs := base
-	vs.Name, vs.Command, vs.Timeout, vs.Env, vs.Stdout, vs.Stderr = id+"-version", []string{cli, "--version"}, probeTimeout, ad.Env(), &ver, &verErr
+	vs.Name, vs.Command, vs.Timeout, vs.Env, vs.Stdout, vs.Stderr = name+"-version", []string{cli, "--version"}, probeTimeout, ad.Env(), &ver, &verErr
 	vres, err := sb.Run(rctx, vs)
 	switch {
 	case err != nil:
-		return out, stopped(fail(problem.AgentFailed, "cannot run %s --version: %v", cli, err))
+		return s, s.stopped(fail(problem.AgentFailed, "cannot run %s --version: %v", cli, err))
 	case vres.TimedOut || vres.ExitCode != 0:
-		return out, fail(problem.AgentFailed, "%s --version failed (exit %d): %s", cli, vres.ExitCode, lastLine(append(verErr.b, ver.b...)))
+		return s, fail(problem.AgentFailed, "%s --version failed (exit %d): %s", cli, vres.ExitCode, lastLine(append(verErr.b, ver.b...)))
 	}
-	out.CLI = ad.Version(ver.b)
+	s.CLI = ad.Version(ver.b)
+	return s, nil
+}
 
-	stdout, err := os.OpenFile(filepath.Join(agentDir, "stdout"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+func (s *Session) resetHome() error {
+	h := s.h
+	h.d.unmount(s.home)
+	mount := func(dir string) error { return h.d.mount(dir, s.size, s.base.User.UID, s.base.User.GID) }
+	if err := ResetHome(s.home, filepath.Join(h.configDir, "agent-home"), int(s.base.User.UID), int(s.base.User.GID), mount); err != nil {
+		return fail(problem.AgentSandbox, "cannot prepare the agent's home %s: %v", s.home, err)
+	}
+	return nil
+}
+
+// ask runs the CLI on one prompt. ran says that the CLI ran to its end, whatever it answered.
+func (s *Session) ask(name, prompt string, schema []byte) (_ []byte, ran bool, _ error) {
+	h, ad := s.h, s.ad
+	if s.asked {
+		if err := s.resetHome(); err != nil {
+			return nil, false, err
+		}
+	}
+	s.asked = true
+	// The adapter's files go in before anything runs as the agent, so no link or pipe it made
+	// can be in their way.
+	in := Inputs{Prompt: prompt, Schema: schema, Home: s.home, Model: h.cfg.Review.Model, Extra: h.cfg.Review.ExtraArgs}
+	for file, data := range ad.Files(in) {
+		if err := writeNew(filepath.Join(s.home, file), data); err != nil {
+			return nil, false, fail(problem.AgentSandbox, "cannot prepare the agent's home: %v", err)
+		}
+	}
+	prefix := ""
+	if name != "agent" {
+		prefix = name + "."
+	}
+	stdout, err := os.OpenFile(filepath.Join(s.agentDir, prefix+"stdout"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return out, &review.Failure{Code: problem.RunFolderUnwritable, Message: err.Error()}
+		return nil, false, &review.Failure{Code: problem.RunFolderUnwritable, Message: err.Error()}
 	}
 	defer stdout.Close()
-	stderr, err := os.OpenFile(filepath.Join(agentDir, "stderr"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	stderr, err := os.OpenFile(filepath.Join(s.agentDir, prefix+"stderr"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return out, &review.Failure{Code: problem.RunFolderUnwritable, Message: err.Error()}
+		return nil, false, &review.Failure{Code: problem.RunFolderUnwritable, Message: err.Error()}
 	}
 	defer stderr.Close()
 	var outBuf bytes.Buffer
 	var errTail tail
 	outCap := &capped{w: io.MultiWriter(stdout, &outBuf), left: review.MaxOutput}
-	rs := base
-	rs.Name, rs.Command, rs.Timeout, rs.Env = id+"-agent", append([]string{cli}, ad.Args(in)...), time.Duration(h.cfg.Review.Timeout), ad.Env()
+	rs := s.base
+	rs.Name, rs.Command, rs.Timeout, rs.Env = s.id+"-"+name, append([]string{s.cli}, ad.Args(in)...), time.Duration(h.cfg.Review.Timeout), ad.Env()
 	rs.Stdout, rs.Stderr = outCap, io.MultiWriter(&capped{w: stderr, left: review.MaxOutput}, &errTail)
-	if context.Cause(rctx) != nil {
-		return out, stopped(nil)
+	if context.Cause(s.ctx) != nil {
+		return nil, false, s.stopped(nil)
 	}
-	res, err := sb.Run(rctx, rs)
-	if err == nil {
-		data, rerr := readEntries(home, review.EntriesFile, review.MaxEntriesFile)
-		if rerr != nil {
-			entryWarns = append(entryWarns, problem.New(problem.Warning, problem.ReviewEntriesDropped, "review",
-				"the agent's %s was ignored: %v", review.EntriesFile, rerr))
-		}
-		if data != nil {
-			if err := os.WriteFile(filepath.Join(agentDir, review.EntriesFile), data, 0o600); err != nil {
-				entryWarns = append(entryWarns, problem.New(problem.Warning, problem.RunFolderUnwritable, "review",
-					"cannot keep a copy of the agent's %s: %v", review.EntriesFile, err))
-			}
-		}
-		out.Entries = data
-	}
+	res, err := s.sb.Run(s.ctx, rs)
 	switch {
 	case err != nil:
-		return out, stopped(fail(problem.AgentFailed, "cannot run %s: %v", cli, err))
-	case context.Cause(rctx) != nil:
-		return out, stopped(nil)
+		return nil, false, s.stopped(fail(problem.AgentFailed, "cannot run %s: %v", s.cli, err))
+	case context.Cause(s.ctx) != nil:
+		return nil, true, s.stopped(nil)
 	case res.TimedOut:
-		return out, fail(problem.AgentTimeout, "the review ran longer than review.timeout (%s) and was stopped", h.cfg.Review.Timeout.Std())
+		return nil, true, fail(problem.AgentTimeout, "the review ran longer than review.timeout (%s) and was stopped", h.cfg.Review.Timeout.Std())
 	case outCap.over:
-		return out, fail(problem.AgentOutputInvalid, "%s printed more than %d MiB", cli, review.MaxOutput>>20)
+		return nil, true, fail(problem.AgentOutputInvalid, "%s printed more than %d MiB", s.cli, review.MaxOutput>>20)
 	}
-	out.Data, err = ad.Parse(outBuf.Bytes(), errTail.b, res.ExitCode)
-	return out, err
+	data, err := ad.Parse(outBuf.Bytes(), errTail.b, res.ExitCode)
+	return data, true, err
 }
 
 func (h *Host) policy(u sandbox.User) (agentnet.Policy, error) {

@@ -47,6 +47,8 @@ const (
 	ReviewUnsupported    = "REVIEW_UNSUPPORTED"
 	ReviewEntriesDropped = "REVIEW_ENTRIES_DROPPED"
 	ReviewReachApplied   = "REVIEW_REACH_APPLIED"
+	ReviewStepFailed     = "REVIEW_STEP_FAILED"
+	ReviewIncomplete     = "REVIEW_INCOMPLETE"
 	AgentNetworkRestored = "AGENT_NETWORK_RESTORED"
 	AgentUnitLeft        = "AGENT_UNIT_LEFT"
 	// ZosiaSettingsUnreachable: the settings Zosia keeps for this machine could not be fetched or were none.

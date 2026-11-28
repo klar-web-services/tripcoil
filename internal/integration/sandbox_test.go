@@ -73,7 +73,7 @@ $B/stubcli listen 0.0.0.0:7777 >/dev/null 2>&1 &
 sleep 1
 summary() { sed -n 's/.*"summary": "\([^"]*\)".*/\1/p' $R/review.json 2>/dev/null; }
 run() { $B/tripcoil run "$@" >/tmp/run.out 2>&1; echo $?; }
-entries() { echo "$(grep -c '"reasoning": "stub review"' $R/review.json) in the output, $(grep -c '"reasoning": "stub review in the file"' $R/review.json) from the file, $(grep -c '"notReviewed": \[\]' $R/review.json) all reviewed, $(grep -c REVIEW_ENTRIES_DROPPED $R/run.json) dropped, $(grep -c . $R/agent/entries.jsonl 2>/dev/null) lines kept"; }
+entries() { echo "$(grep -c '"reasoning": "stub review"' $R/review.json) entries, $(grep -c '"notReviewed": \[\]' $R/review.json) all reviewed, $(grep -c "REVIEW_STEP_FAILED\\|REVIEW_INCOMPLETE" $R/run.json) problems, $(ls $R/steps | wc -l) questions, $(ls $R/agent | grep -c stdout) answers"; }
 
 config claude 60s ok
 echo "CHECK first $(run) $(summary) | $(head -1 $R/report.md)"
@@ -205,13 +205,13 @@ func TestSandbox(t *testing.T) {
 				if !tc.full {
 					break
 				}
-				var out, file, all, dropped, kept int
-				if _, err := fmt.Sscanf(checks[k], "%d in the output, %d from the file, %d all reviewed, %d dropped, %d lines kept", &out, &file, &all, &dropped, &kept); err != nil {
+				var entries, all, problems, questions, answers int
+				if _, err := fmt.Sscanf(checks[k], "%d entries, %d all reviewed, %d problems, %d questions, %d answers", &entries, &all, &problems, &questions, &answers); err != nil {
 					t.Errorf("%s: %q: %v", k, checks[k], err)
 					continue
 				}
-				if out != 1 || file == 0 || all != 1 || dropped != 1 || kept != file+2 {
-					t.Errorf("%s: %q, want 1 entry in the output, the others from the file, all reviewed, one warning, every line kept", k, checks[k])
+				if entries == 0 || all != 1 || problems != 0 || questions < 2 || answers != questions {
+					t.Errorf("%s: %q, want every finding reviewed, in several questions that each left their answer, without a problem", k, checks[k])
 				}
 			}
 			for _, k := range []string{"first", "again", "codex"} {

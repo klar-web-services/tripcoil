@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/inventory"
 	"github.com/klar-web-services/tripcoil/internal/problem"
 	"github.com/klar-web-services/tripcoil/internal/review"
+	"github.com/klar-web-services/tripcoil/internal/review/reviewtest"
 	"github.com/klar-web-services/tripcoil/internal/run"
 )
 
@@ -32,7 +34,9 @@ type fakeAgent struct {
 	groups *review.Groups
 }
 
-func (a fakeAgent) Review(_ context.Context, dir string) (review.Output, error) {
+// Start counts a review that asks the agent something. The questions are answered from the whole
+// review in out, as a reviewer would answer them one by one.
+func (a fakeAgent) Start(_ context.Context, dir string) (review.Session, error) {
 	*a.calls++
 	if a.dirs != nil {
 		*a.dirs = append(*a.dirs, dir)
@@ -41,8 +45,26 @@ func (a fakeAgent) Review(_ context.Context, dir string) (review.Output, error) 
 		data, _ := os.ReadFile(filepath.Join(dir, "groups.json"))
 		json.Unmarshal(data, a.groups)
 	}
-	return review.Output{Data: []byte(a.out), CLI: "claude 2.1.309"}, a.err
+	return fakeSession{dir: dir, out: a.out, err: a.err, cli: "claude 2.1.309"}, nil
 }
+
+type fakeSession struct {
+	dir, out, cli string
+	err           error
+	warnings      []problem.Problem
+}
+
+func (s fakeSession) Ask(_, prompt string, _ []byte) ([]byte, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if !strings.Contains(s.out, `"findings"`) { // no review to answer from: the CLI's words as they are
+		return []byte(s.out), nil
+	}
+	return reviewtest.Answer(s.dir, prompt, []byte(s.out))
+}
+func (s fakeSession) Version() string          { return s.cli }
+func (s fakeSession) Close() []problem.Problem { return s.warnings }
 
 func reviewDeps(t *testing.T, agent fakeAgent) *deps {
 	d := testDeps(t, sampleInventory(), nil)
@@ -205,16 +227,6 @@ func TestRunReviewFailures(t *testing.T) {
 	}
 }
 
-func TestRunReviewDropsUnknownEntries(t *testing.T) {
-	calls := 0
-	out := strings.Replace(validReview, `"findings":[`, `"findings":[{"findingId":"f:ffffffffffffffff","verdict":"confirmed","exploitability":"unknown","priority":"none","reasoning":"r","evidence":[],"fix":["x"],"sources":[],"corrections":[],"item":null,"vulnerability":null},`, 1)
-	d := reviewDeps(t, fakeAgent{out: out, calls: &calls})
-	code, rec, _ := runOnce(t, d)
-	if code != 0 || !rec.Reviewed || len(rec.Warnings) != 1 || rec.Warnings[0].Code != problem.ReviewEntriesDropped {
-		t.Errorf("exit %d %+v", code, rec)
-	}
-}
-
 func TestRunInterruptedDuringReview(t *testing.T) {
 	calls := 0
 	ctx, cancel := context.WithCancel(context.Background())
@@ -247,7 +259,10 @@ func TestRunFactsWriteFailed(t *testing.T) {
 
 type agentFunc func(ctx context.Context, dir string) (review.Output, error)
 
-func (f agentFunc) Review(ctx context.Context, dir string) (review.Output, error) { return f(ctx, dir) }
+func (f agentFunc) Start(ctx context.Context, dir string) (review.Session, error) {
+	out, err := f(ctx, dir)
+	return fakeSession{dir: dir, out: string(out.Data), err: err, cli: out.CLI, warnings: out.Warnings}, nil
+}
 
 func TestRunReviewWriteFailed(t *testing.T) {
 	calls := 0
@@ -370,7 +385,7 @@ func TestRunReviewWarningsOnFailure(t *testing.T) {
 		})
 	}
 	code, rec, md := runOnce(t, d)
-	if code != 1 || rec.Status != run.Partial || len(rec.Warnings) != 1 || rec.Warnings[0] != restored ||
+	if code != 1 || rec.Status != run.Partial || !slices.Contains(rec.Warnings, restored) ||
 		rec.Errors[0].Code != problem.AgentTimeout || rec.Versions["agentCli"] != "claude 2.1.309" {
 		t.Fatalf("exit %d %+v", code, rec)
 	}
