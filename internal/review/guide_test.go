@@ -294,7 +294,7 @@ func TestStepPromptsHoldTheRules(t *testing.T) {
 	}
 	for kind, wants := range map[string][]string{
 		review.StepReach:   {"Where a socket has `dropped`", "100.64.0.0/10 and fd7a:115c:a1e0::/48", "An item marked `unsure` is `unknown`"},
-		review.StepJudge:   {"Answer every group once", "`exceptions`", "that is `conditional`", "Never dismiss a finding on the KEV list", "never the exploitability"},
+		review.StepJudge:   {"Answer every group once", "`exceptions`", "that is `conditional`", "Never dismiss a finding on the KEV list", "never the exploitability", "is `scheduled` at most"},
 		review.StepCard:    {"Check upstream before you write the card", "Never invent a step to have one", "`overdue`"},
 		review.StepSummary: {"two to four plain sentences", "Never mention a false positive", "is not public"},
 	} {

@@ -32,7 +32,7 @@ const (
 
 // StepVersions are the versions of the questions' prompts and schemas. Change one with any change
 // to its prompt or schema: its answers are then asked again, and only its.
-var StepVersions = map[string]string{StepReach: "1", StepJudge: "1", StepCard: "1", StepSummary: "1"}
+var StepVersions = map[string]string{StepReach: "1", StepJudge: "2", StepCard: "1", StepSummary: "1"}
 
 var (
 	//go:embed prompt/intro.md

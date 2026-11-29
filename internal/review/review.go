@@ -14,7 +14,7 @@ import (
 // PromptVersion names the set of the questions' prompts, for people: `tripcoil --version` and the
 // report show it. Raise it with any change to a prompt or a schema, beside the question's own
 // version in StepVersions.
-const PromptVersion = "13"
+const PromptVersion = "14"
 
 // Schema is the JSON Schema of the assembled review, of whose parts the questions' schemas are
 // made (stepSchemas); both CLIs enforce a schema. Every property is
