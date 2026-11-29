@@ -96,6 +96,8 @@ type Guide struct {
 	asked, left, failed int
 	problems            []problem.Problem
 	notes               []string
+	// pending are the notes of the last answer, until a part of it is kept: they stay with that part.
+	pending []string
 	// err ends the review; last is the failure of the last question that got no answer.
 	err, last error
 }
@@ -122,7 +124,15 @@ func (g *Guide) cached(key string, maxAge time.Duration) (json.RawMessage, bool)
 	if !ok || maxAge > 0 && g.Now().Sub(a.At) >= maxAge {
 		return nil, false
 	}
+	g.notes = append(g.notes, a.Notes...)
 	return a.Data, true
+}
+
+// keep stores an answer, or a part of one, for the runs to come, with the notes that came with it.
+func (g *Guide) keep(key string, a Answer) {
+	a.At, a.Notes, g.pending = g.Now().UTC(), g.pending, nil
+	g.notes = append(g.notes, a.Notes...)
+	g.Answers.put(key, a)
 }
 
 // fatal: a failure that the next question would meet as well.
@@ -136,7 +146,7 @@ func fatal(err error) bool {
 
 // ask puts a question and returns its answer's top-level fields; nil when the question could not be
 // asked or answered, which is counted and, when it would meet the next question too, ends the review.
-func (g *Guide) ask(ctx context.Context, ask Asker, kind, name string, data any, schema []byte) map[string]json.RawMessage {
+func (g *Guide) ask(ctx context.Context, ask Asker, kind, name, about string, data any, schema []byte) map[string]json.RawMessage {
 	if g.err != nil || !g.Now().Before(g.Deadline) {
 		return nil
 	}
@@ -149,6 +159,7 @@ func (g *Guide) ask(ctx context.Context, ask Asker, kind, name string, data any,
 		return nil
 	}
 	g.asked++
+	g.pending = nil
 	out, err := ask(name, StepPrompt(kind, name), schema)
 	var top map[string]json.RawMessage
 	if err == nil {
@@ -161,7 +172,9 @@ func (g *Guide) ask(ctx context.Context, ask Asker, kind, name string, data any,
 		g.failed = 0
 		var notes []string
 		if json.Unmarshal(top["notes"], &notes) == nil {
-			g.notes = append(g.notes, notes...)
+			for _, n := range notes { // a note says what it is about: the notes of all questions end up in one list
+				g.pending = append(g.pending, about+": "+n)
+			}
 		}
 		return top
 	case ctx.Err() != nil:
@@ -299,7 +312,7 @@ func (g *Guide) reach(ctx context.Context, ask Asker) map[string]json.RawMessage
 			items = append(items, todo[id].data)
 		}
 		name := fmt.Sprintf("%s-%d", StepReach, n)
-		top := g.ask(ctx, ask, StepReach, name, map[string]any{"items": items, "routers": g.Reach.Routers}, stepSchemas[StepReach])
+		top := g.ask(ctx, ask, StepReach, name, "Reach", map[string]any{"items": items, "routers": g.Reach.Routers}, stepSchemas[StepReach])
 		var answers []json.RawMessage
 		json.Unmarshal(top["items"], &answers)
 		for _, raw := range answers {
@@ -320,7 +333,7 @@ func (g *Guide) reach(ctx context.Context, ask Asker) map[string]json.RawMessage
 				continue
 			}
 			out[e.Item] = raw
-			g.Answers.put(todo[e.Item].key, Answer{Kind: StepReach, About: e.Item, At: g.Now().UTC(), Data: raw})
+			g.keep(todo[e.Item].key, Answer{Kind: StepReach, About: e.Item, Data: raw})
 		}
 		for _, id := range chunk {
 			if out[id] == nil {
@@ -460,13 +473,17 @@ func (g *Guide) judge(ctx context.Context, ask Asker, reach map[string]json.RawM
 			}
 			n++
 			name := fmt.Sprintf("%s-%d", StepJudge, n)
-			var about []any
+			var briefs []any
 			for _, it := range items {
-				about = append(about, g.brief(it, reach))
+				briefs = append(briefs, g.brief(it, reach))
 			}
-			top := g.ask(ctx, ask, StepJudge, name, map[string]any{
+			about := action.Name
+			if action.ID == "" {
+				about = "Findings without an action"
+			}
+			top := g.ask(ctx, ask, StepJudge, name, about, map[string]any{
 				"action": map[string]any{"id": action.ID, "kind": action.Kind, "name": action.Name, "target": action.Target, "update": action.Update},
-				"items":  about, "groups": groups}, stepSchemas[StepJudge])
+				"items":  briefs, "groups": groups}, stepSchemas[StepJudge])
 			var answers, extra []json.RawMessage
 			json.Unmarshal(top["groups"], &answers)
 			json.Unmarshal(top["added"], &extra)
@@ -486,7 +503,7 @@ func (g *Guide) judge(ctx context.Context, ask Asker, reach map[string]json.RawM
 				p.answer = &judgedGroup{Answer: raw, Added: extra}
 				extra = nil
 				data, _ := json.Marshal(p.answer)
-				g.Answers.put(p.key, Answer{Kind: StepJudge, About: action.Name + ": " + p.group.Label, At: g.Now().UTC(), Data: data})
+				g.keep(p.key, Answer{Kind: StepJudge, About: action.Name + ": " + p.group.Label, Data: data})
 			}
 		}
 		j := judgedAction{action: action}
@@ -610,7 +627,7 @@ func (g *Guide) cards(ctx context.Context, ask Asker, reach map[string]json.RawM
 			for _, it := range a.Items {
 				about = append(about, g.brief(it, reach))
 			}
-			top := g.ask(ctx, ask, StepCard, name, map[string]any{"action": a, "items": about, "judged": j.groups}, stepSchemas[StepCard])
+			top := g.ask(ctx, ask, StepCard, name, a.Name, map[string]any{"action": a, "items": about, "judged": j.groups}, stepSchemas[StepCard])
 			if top == nil {
 				g.left++
 				continue
@@ -630,7 +647,7 @@ func (g *Guide) cards(ctx context.Context, ask Asker, reach map[string]json.RawM
 				g.left++
 				continue
 			}
-			g.Answers.put(key, Answer{Kind: StepCard, About: a.Name, At: g.Now().UTC(), Data: data})
+			g.keep(key, Answer{Kind: StepCard, About: a.Name, Data: data})
 		}
 		out = append(out, data)
 	}
@@ -684,14 +701,14 @@ func (g *Guide) summary(ctx context.Context, ask Asker, reach map[string]json.Ra
 			return s
 		}
 	}
-	top := g.ask(ctx, ask, StepSummary, StepSummary, data, stepSchemas[StepSummary])
+	top := g.ask(ctx, ask, StepSummary, StepSummary, "Summary", data, stepSchemas[StepSummary])
 	var s string
 	if top == nil || json.Unmarshal(top["summary"], &s) != nil || strings.TrimSpace(s) == "" {
 		g.left++
 		return missingText
 	}
 	kept, _ := json.Marshal(s)
-	g.Answers.put(key, Answer{Kind: StepSummary, At: g.Now().UTC(), Data: kept})
+	g.keep(key, Answer{Kind: StepSummary, Data: kept})
 	return s
 }
 

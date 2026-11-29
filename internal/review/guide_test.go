@@ -239,6 +239,25 @@ func TestGuidedReviewEndsOnAFailureEveryQuestionWouldMeet(t *testing.T) {
 	}
 }
 
+// The notes of all questions end up in one list, so each says what it is about.
+func TestGuidedReviewNotesSayWhatTheyAreAbout(t *testing.T) {
+	m := newMachine(t)
+	answer := m.answer
+	m.answer = func(name, prompt string) ([]byte, error) {
+		data, err := answer(name, prompt)
+		return []byte(strings.Replace(string(data), `"notes":[]`, `"notes":["The image was not opened."]`, 1)), err
+	}
+	_, rev, err := m.run(t)
+	want := []string{"Reach: The image was not opened.", "Summary: The image was not opened.", "System packages: The image was not opened.", "panel: The image was not opened."}
+	if err != nil || !slices.Equal(rev.CoverageNotes, want) {
+		t.Errorf("notes %q (%v)", rev.CoverageNotes, err)
+	}
+	// They stay with the kept answers: a run that asks nothing still says what limited the review.
+	if _, rev, err = m.run(t); err != nil || len(m.asked) != 0 || !slices.Equal(rev.CoverageNotes, want) {
+		t.Errorf("a run that asked %v has the notes %q (%v)", m.asked, rev.CoverageNotes, err)
+	}
+}
+
 func TestGuidedReviewSplitsLargeActions(t *testing.T) {
 	m := newMachine(t)
 	for i := range 400 {

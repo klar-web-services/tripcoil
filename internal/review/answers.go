@@ -24,6 +24,8 @@ type Answer struct {
 	About string          `json:"about"`
 	At    time.Time       `json:"at"`
 	Data  json.RawMessage `json:"data"`
+	// Notes are what limited the answer, as the agent said with it.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // LoadAnswers reads the kept answers; a file that is missing or unreadable holds none.
