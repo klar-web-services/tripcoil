@@ -22,6 +22,7 @@ import (
 
 	"github.com/klar-web-services/tripcoil/internal/agentnet"
 	"github.com/klar-web-services/tripcoil/internal/config"
+	"github.com/klar-web-services/tripcoil/internal/inventory"
 	"github.com/klar-web-services/tripcoil/internal/probe"
 	"github.com/klar-web-services/tripcoil/internal/problem"
 	"github.com/klar-web-services/tripcoil/internal/review"
@@ -52,6 +53,7 @@ type deps struct {
 	now      func() time.Time
 	mount    func(home string, size int64, uid, gid uint32) error
 	unmount  func(home string)
+	kernel   func() (running string, installed []string)
 }
 
 func New(cfg config.Config, stateDir, configDir string) *Host {
@@ -59,6 +61,7 @@ func New(cfg config.Config, stateDir, configDir string) *Host {
 		platform: hostPlatform, user: LookupUser, findCLI: FindCLI,
 		apply: agentnet.Apply, present: agentnet.Present, remove: agentnet.Delete, own: agentnet.OwnAddrs,
 		resolv: "/etc/resolv.conf", exe: os.Executable, watch: 5 * time.Second, now: time.Now, mount: mountHome, unmount: unmountHome,
+		kernel: func() (string, []string) { return inventory.ReplacedKernel("/") },
 	}}
 }
 
@@ -204,6 +207,11 @@ func (h *Host) Open(ctx context.Context, runDir, name string) (*Session, error) 
 		return s, fail(problem.AgentSandbox, "%v", err)
 	}
 	if err := h.d.apply(policy); err != nil {
+		// The kernel answers ENOENT for an expression whose module it cannot load.
+		if running, installed := h.d.kernel(); errors.Is(err, syscall.ENOENT) && len(installed) > 0 {
+			return s, fail(problem.KernelRebootRequired, "the running kernel %s was replaced by an update (installed: %s), so the modules the agent's network table needs cannot load: reboot the machine",
+				running, strings.Join(installed, ", "))
+		}
 		return s, fail(problem.AgentSandbox, "cannot write the agent's network table (nftables): %v", err)
 	}
 	s.closers = append(s.closers, func() {

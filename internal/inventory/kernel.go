@@ -222,6 +222,27 @@ func (k kernelCollector) origin(family osrel.Family, pkg *pkgtool.Package, distr
 	return Origin{ID: KernelUpstreamOriginID(upstream), Kind: OriginKernelUpstream, UpstreamVersion: upstream}
 }
 
+// ReplacedKernel returns the running kernel's release and, when an update removed that kernel's
+// modules, the kernels installed instead: until a reboot the running kernel can load no module.
+func ReplacedKernel(root string) (running string, installed []string) {
+	running = readTrimmed(root, "proc/sys/kernel/osrelease")
+	if _, exists := modulesDir(root, running); running == "" || exists {
+		return running, nil
+	}
+	for _, d := range []string{"usr/lib/modules", "lib/modules"} {
+		es, _ := os.ReadDir(filepath.Join(root, d))
+		for _, e := range es {
+			if e.IsDir() {
+				installed = append(installed, e.Name())
+			}
+		}
+		if len(installed) > 0 {
+			break
+		}
+	}
+	return running, installed
+}
+
 func modulesDir(root, rel string) (string, bool) {
 	for _, d := range []string{"/usr/lib/modules/" + rel, "/lib/modules/" + rel} {
 		if fi, err := os.Stat(filepath.Join(root, d)); err == nil && fi.IsDir() {

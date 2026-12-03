@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -136,6 +137,7 @@ func newEnv(t *testing.T, agent string, run func(ctx context.Context, s sandbox.
 		return nil
 	}
 	h.d.unmount = func(string) {}
+	h.d.kernel = func() (string, []string) { return "6.1.0-28-amd64", nil }
 	start := time.Now()
 	h.d.now = func() time.Time { return start }
 	n.deps(&h.d)
@@ -287,6 +289,32 @@ func TestReviewFailures(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(e.h.stateDir, "agent-home")); err == nil {
 				t.Error("agent-home left behind")
+			}
+		})
+	}
+}
+
+func TestReviewKernelReplaced(t *testing.T) {
+	noEntry := fmt.Errorf("conn.Receive: %w", errors.Join(fmt.Errorf("netlink receive: %w", syscall.ENOENT)))
+	cases := []struct {
+		name      string
+		err       error
+		installed []string
+		code, msg string
+	}{
+		{"updated without a reboot", noEntry, []string{"7.3.6-3-cachyos"}, problem.KernelRebootRequired,
+			"the running kernel 7.3.3-1-cachyos was replaced by an update (installed: 7.3.6-3-cachyos), so the modules the agent's network table needs cannot load: reboot the machine"},
+		{"running kernel still installed", noEntry, nil, problem.AgentSandbox, "cannot write the agent's network table (nftables)"},
+		{"another error", errors.New("protocol not supported"), []string{"7.3.6-3-cachyos"}, problem.AgentSandbox, "protocol not supported"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, "claude", print(fixture(t, "agent/claude-success.json"), 0))
+			e.net.applyErr = []error{tc.err}
+			e.h.d.kernel = func() (string, []string) { return "7.3.3-1-cachyos", tc.installed }
+			_, err := e.h.Review(context.Background(), e.runDir)
+			if code(err) != tc.code || !strings.Contains(err.Error(), tc.msg) {
+				t.Fatalf("got %s %v", code(err), err)
 			}
 		})
 	}

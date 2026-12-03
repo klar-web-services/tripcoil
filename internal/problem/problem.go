@@ -36,10 +36,12 @@ const (
 )
 
 const (
-	FactMissing          = "FACT_MISSING"
-	AgentMissing         = "AGENT_MISSING"
-	AgentAuth            = "AGENT_AUTH"
-	AgentSandbox         = "AGENT_SANDBOX"
+	FactMissing  = "FACT_MISSING"
+	AgentMissing = "AGENT_MISSING"
+	AgentAuth    = "AGENT_AUTH"
+	AgentSandbox = "AGENT_SANDBOX"
+	// KernelRebootRequired: an update removed the running kernel, which can then not load the modules the agent's sandbox needs.
+	KernelRebootRequired = "KERNEL_REBOOT_REQUIRED"
 	AgentTimeout         = "AGENT_TIMEOUT"
 	AgentFailed          = "AGENT_FAILED"
 	AgentRefused         = "AGENT_REFUSED"

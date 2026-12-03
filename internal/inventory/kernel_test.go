@@ -3,6 +3,8 @@ package inventory
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -549,6 +551,36 @@ func TestKernelPackageToolFailures(t *testing.T) {
 				}
 			} else if o.ID != tc.origin {
 				t.Fatalf("origin %q, want %q", o.ID, tc.origin)
+			}
+		})
+	}
+}
+
+func TestReplacedKernel(t *testing.T) {
+	write := func(root, p, s string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755)
+		os.WriteFile(filepath.Join(root, p), []byte(s), 0o644)
+	}
+	cases := []struct {
+		name      string
+		dirs      []string
+		installed []string
+	}{
+		{"updated without a reboot", []string{"usr/lib/modules/6.18.65-1-cachyos-lts", "usr/lib/modules/7.3.6-3-cachyos"}, []string{"6.18.65-1-cachyos-lts", "7.3.6-3-cachyos"}},
+		{"legacy /lib", []string{"lib/modules/7.3.6-3-cachyos"}, []string{"7.3.6-3-cachyos"}},
+		{"running kernel still installed", []string{"usr/lib/modules/7.3.3-1-cachyos", "usr/lib/modules/7.3.6-3-cachyos"}, nil},
+		{"no modules at all", nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(root, "proc/sys/kernel/osrelease", "7.3.3-1-cachyos\n")
+			for _, d := range tc.dirs {
+				os.MkdirAll(filepath.Join(root, d), 0o755)
+			}
+			running, installed := ReplacedKernel(root)
+			if running != "7.3.3-1-cachyos" || !slices.Equal(installed, tc.installed) {
+				t.Fatalf("got %q %v", running, installed)
 			}
 		})
 	}
