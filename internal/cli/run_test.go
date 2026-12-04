@@ -20,6 +20,7 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/facts"
 	"github.com/klar-web-services/tripcoil/internal/inventory"
 	"github.com/klar-web-services/tripcoil/internal/problem"
+	"github.com/klar-web-services/tripcoil/internal/progress"
 	"github.com/klar-web-services/tripcoil/internal/review"
 	"github.com/klar-web-services/tripcoil/internal/run"
 	"github.com/klar-web-services/tripcoil/internal/setup"
@@ -521,5 +522,26 @@ func TestDockerImages(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	if ok, err := dockerImages("unix://"+sock).ImageExists(context.Background(), "sha256:1111"); ok || err != nil {
 		t.Fatalf("%v %v", ok, err)
+	}
+}
+
+func TestRunShowsItsSteps(t *testing.T) {
+	d := testDeps(t, sampleInventory(), nil)
+	var b bytes.Buffer
+	line := progress.New(&b, 5, d.now, func() int { return 200 })
+	ctx := progress.With(context.Background(), line)
+	if _, _, err := execute(ctx, d, config.Config{}, "manual", true, false, line); err != nil {
+		t.Fatal(err)
+	}
+	line.Stop()
+	var ended []string
+	for _, l := range strings.Split(b.String(), "\n") {
+		if i := strings.LastIndex(l, "\x1b[K"); i >= 0 && strings.Contains(l, "/5 ") {
+			ended = append(ended, l[i+3:])
+		}
+	}
+	want := []string{"✓ 1/5 Inventory  0s", "✓ 2/5 Audit  0s", "✓ 3/5 Facts  0s", "– 4/5 AI review  0s  skipped", "✓ 5/5 Report  0s"}
+	if strings.Join(ended, "|") != strings.Join(want, "|") {
+		t.Fatalf("step lines %q, want %q", ended, want)
 	}
 }

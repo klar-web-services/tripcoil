@@ -1,6 +1,7 @@
 package review_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/facts"
 	"github.com/klar-web-services/tripcoil/internal/inventory"
 	"github.com/klar-web-services/tripcoil/internal/problem"
+	"github.com/klar-web-services/tripcoil/internal/progress"
 	"github.com/klar-web-services/tripcoil/internal/review"
 	"github.com/klar-web-services/tripcoil/internal/review/reviewtest"
 )
@@ -302,6 +304,23 @@ func TestStepPromptsHoldTheRules(t *testing.T) {
 			if !strings.Contains(review.StepPrompt(kind, "x"), want) {
 				t.Errorf("%s: the prompt lacks %q", kind, want)
 			}
+		}
+	}
+}
+
+func TestGuidedReviewShowsWhichQuestion(t *testing.T) {
+	m := newMachine(t)
+	var b bytes.Buffer
+	line := progress.New(&b, 5, time.Now, func() int { return 200 })
+	line.Step(4, "AI review")
+	g := *m.g
+	g.Deadline = m.clock.Add(time.Hour)
+	if _, err := g.Run(progress.With(context.Background(), line), func(name, prompt string, schema []byte) ([]byte, error) { return m.answer(name, prompt) }); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"question 1 (reach)", "question 2 (judge)", "question 4 (card)", "question 5 (summary)"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in %q", want, b.String())
 		}
 	}
 }

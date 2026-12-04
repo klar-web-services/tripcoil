@@ -20,6 +20,7 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/osrel"
 	"github.com/klar-web-services/tripcoil/internal/problem"
 	"github.com/klar-web-services/tripcoil/internal/procfs"
+	"github.com/klar-web-services/tripcoil/internal/progress"
 	"github.com/klar-web-services/tripcoil/internal/run"
 )
 
@@ -131,6 +132,8 @@ func (au *auditor) run(ctx context.Context) {
 	}
 	os.RemoveAll(filepath.Join(d.CacheDir, "tmp"))
 	os.RemoveAll(au.scanDir())
+	line := progress.From(ctx)
+	line.Detail("vulnerability database")
 	st, updateErr, err := d.Grype.Prepare(ctx)
 	switch {
 	case ctx.Err() != nil:
@@ -170,12 +173,19 @@ func (au *auditor) run(ctx context.Context) {
 			packages = append(packages, o)
 		}
 	}
+	total := len(au.inv.Origins)
 	if len(packages) > 0 && ctx.Err() == nil {
+		line.Detail(fmt.Sprintf("%d packages", len(packages)))
 		au.packages(ctx, packages)
 	}
+	done := len(packages)
 	for _, o := range au.inv.Origins {
 		if ctx.Err() != nil {
 			break
+		}
+		if o.Kind != inventory.OriginPackage {
+			line.Count(done, total, "origins")
+			done++
 		}
 		switch o.Kind {
 		case inventory.OriginUnresolved:
@@ -194,6 +204,7 @@ func (au *auditor) run(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	line.Detail("upgrades")
 	a.Upgrades = au.checkUpgrades(ctx, upgradeCandidates(a.Findings))
 	SetActions(d.Family, au.inv, a)
 	au.setUpdates(ctx)

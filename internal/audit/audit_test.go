@@ -1,9 +1,11 @@
 package audit
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/pkgtool"
 	"github.com/klar-web-services/tripcoil/internal/problem"
 	"github.com/klar-web-services/tripcoil/internal/procfs"
+	"github.com/klar-web-services/tripcoil/internal/progress"
 )
 
 var (
@@ -242,6 +245,26 @@ func TestAudit(t *testing.T) {
 	want = []string{"local-file:" + filepath.Join(cache, "scan", sumOf("go binary v1"), "api"), "local-file:" + filepath.Join(cache, "scan", sumOf("go binary v0"), "old"), "local-directory:" + filepath.Join(root, "srv/venv")}
 	if slices.Sort(g.catalogs); !slices.Equal(g.catalogs, slices.Sorted(slices.Values(want))) || len(a2.Findings) != len(a.Findings) {
 		t.Fatalf("second run scanned %q and found %d findings", g.catalogs, len(a2.Findings))
+	}
+}
+
+func TestAuditShowsItsProgress(t *testing.T) {
+	root, cache, inv := host(t)
+	var b bytes.Buffer
+	line := progress.New(&b, 5, time.Now, func() int { return 300 })
+	line.Step(2, "Audit")
+	Run(progress.With(context.Background(), line), deps(root, cache, t.TempDir(), hostScanner(root, cache), fakeKernel{}), inv)
+	packages := 0
+	for _, o := range inv.Origins {
+		if o.Kind == inventory.OriginPackage {
+			packages++
+		}
+	}
+	total := len(inv.Origins)
+	for _, want := range []string{"vulnerability database", fmt.Sprintf("%d packages", packages), fmt.Sprintf(" %d/%d origins", packages, total), fmt.Sprintf(" %d/%d origins", total-1, total), "upgrades"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in %q", want, b.String())
+		}
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/facts"
 	"github.com/klar-web-services/tripcoil/internal/inventory"
 	"github.com/klar-web-services/tripcoil/internal/problem"
+	"github.com/klar-web-services/tripcoil/internal/progress"
 	"github.com/klar-web-services/tripcoil/internal/run"
 )
 
@@ -160,6 +161,7 @@ func (g *Guide) ask(ctx context.Context, ask Asker, kind, name, about string, da
 	}
 	g.asked++
 	g.pending = nil
+	progress.From(ctx).Detail(fmt.Sprintf("question %d (%s)", g.asked, kind))
 	out, err := ask(name, StepPrompt(kind, name), schema)
 	var top map[string]json.RawMessage
 	if err == nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/klar-web-services/tripcoil/internal/problem"
+	"github.com/klar-web-services/tripcoil/internal/progress"
 	"io"
 	"io/fs"
 	"os"
@@ -102,6 +103,7 @@ func reportToZosia(ctx context.Context, d deps, cfg config.Config, in report.Inp
 	if !connected {
 		return
 	}
+	progress.From(ctx).Detail("sending to Zosia")
 	now := d.now()
 	att := run.Zosia{LastAttemptAt: now, LastRun: in.Run.RunID}
 	defer func() {

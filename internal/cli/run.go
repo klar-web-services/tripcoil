@@ -28,6 +28,7 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/pkgtool"
 	"github.com/klar-web-services/tripcoil/internal/problem"
 	"github.com/klar-web-services/tripcoil/internal/procfs"
+	"github.com/klar-web-services/tripcoil/internal/progress"
 	"github.com/klar-web-services/tripcoil/internal/report"
 	"github.com/klar-web-services/tripcoil/internal/run"
 )
@@ -113,7 +114,13 @@ func runRun(args []string, stdout, stderr io.Writer, d deps) int {
 	defer stop()
 	go func() { <-ctx.Done(); stop() }()
 
+	var line *progress.Line
+	if f := progress.Terminal(stderr); f != nil {
+		line = progress.Start(f, 5)
+		ctx, stderr = progress.With(ctx, line), line
+	}
 	rec, dir, err := execute(ctx, d, cfg, "manual", *noReviewFlag, *forceReview, stderr)
+	line.Stop()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -141,6 +148,8 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 		return err
 	}
 
+	line := progress.From(ctx)
+	line.Step(1, "Inventory")
 	settings := zosiaSettings(ctx, d, cfg, rec)
 	clock, err := waiting.Read(d.stateDir)
 	if err != nil {
@@ -172,6 +181,7 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 			rec.Stages["inventory"] = run.StageFailed
 		}
 	}
+	line.End(rec.Stages["inventory"])
 
 	var aud *audit.Audit
 	switch {
@@ -179,6 +189,7 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 	case inv == nil:
 		rec.Stages["audit"] = run.StageSkipped
 	default:
+		line.Step(2, "Audit")
 		aud = d.audit(ctx, inv, cacheDir, dir, cfg)
 		if ctx.Err() != nil {
 			rec.Interrupt(d.now(), "audit")
@@ -198,6 +209,7 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 		if write("audit.json", aud) != nil && rec.Status != run.Interrupted {
 			rec.Stages["audit"] = run.StageFailed
 		}
+		line.End(rec.Stages["audit"])
 	}
 	var idx *facts.Index
 	switch {
@@ -205,6 +217,7 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 	case inv == nil:
 		rec.Stages["facts"] = run.StageSkipped
 	default:
+		line.Step(3, "Facts")
 		idx, err = d.facts(ctx, inv, dir, cfg)
 		switch {
 		case ctx.Err() != nil:
@@ -215,10 +228,18 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 		default:
 			rec.Stages["facts"] = run.StageOK
 		}
+		line.End(rec.Stages["facts"])
 	}
 
 	rv := reviewRun{d: d, cfg: cfg, rec: rec, dir: dir, inv: inv, aud: aud, idx: idx, noReview: noReview, force: force}
+	if rec.Status != run.Interrupted {
+		line.Step(4, "AI review")
+	}
 	rev, why := rv.run(ctx)
+	line.End(rec.Stages["review"])
+	if rec.Status != run.Interrupted {
+		line.Step(5, "Report")
+	}
 	rec.Counts["coverageGaps"] = len(report.Gaps(inv, aud, idx))
 
 	if rec.Status != run.Interrupted {
@@ -270,6 +291,7 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 	if rec.Status != run.Interrupted && ctx.Err() == nil {
 		reportToZosia(ctx, d, cfg, in, stderr)
 	}
+	line.End(run.StageOK)
 	return rec, dir, nil
 }
 
