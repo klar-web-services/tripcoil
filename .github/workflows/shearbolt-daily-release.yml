@@ -1,0 +1,61 @@
+# Shearbolt's daily run of release.yml: its build and its scan, without the steps after the scan.
+# `shearbolt setup` writes this file. Run it again after you change release.yml.
+name: Shearbolt daily (release)
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on main
+        if: github.event_name == 'push'
+        run: |
+          git rev-parse --verify -q refs/remotes/origin/main >/dev/null || { echo "::error::the checkout has no origin/main"; exit 1; }
+          rc=0; git merge-base --is-ancestor "$GITHUB_SHA^{commit}" refs/remotes/origin/main || rc=$?
+          case $rc in
+            0) ;;
+            1) echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main. Release tags must point at a commit on main."; exit 1 ;;
+            *) echo "::error::could not check whether $GITHUB_REF_NAME is on main"; exit 1 ;;
+          esac
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Version
+        id: version
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            version="$(tr -d '[:space:]' < VERSION)"
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::VERSION says $version but the tag is $GITHUB_REF_NAME"
+              exit 1
+            fi
+          else
+            version="0.0.0-dryrun.$GITHUB_RUN_NUMBER"
+          fi
+          if ! printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
+            echo "::error::$version is not a version of the form X.Y.Z or X.Y.Z-pre (letters, digits, '.', '-')"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/klar-web-services/tripcoil/internal/buildinfo.Version=$VERSION" -o build/x86_64-unknown-linux-gnu/tripcoil ./cmd/tripcoil
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/klar-web-services/tripcoil/internal/buildinfo.Version=$VERSION" -o build/aarch64-unknown-linux-gnu/tripcoil ./cmd/tripcoil
+      - name: shearbolt
+        uses: klar-web-services/shearbolt@5e5f2a1c849180781fb68e7beb9dc31051b0557c # v1.8.0
+        with:
+          zosia-secret: ${{ secrets.ZOSIA_SECRET }}
