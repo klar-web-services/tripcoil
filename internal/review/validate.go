@@ -61,6 +61,18 @@ func Validate(data []byte, aud *audit.Audit, inv *inventory.Inventory) (*Review,
 	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	// The guide writes what a group's findings share once; an agent's whole review has no groups.
+	var groups []GroupText
+	if raw, ok := top["groups"]; ok {
+		if err := strict(raw, &groups); err != nil {
+			return nil, nil, fmt.Errorf("%w: groups must be a list of the texts of groups", ErrInvalid)
+		}
+		delete(top, "groups")
+	}
+	texts := map[string]GroupText{}
+	for _, g := range groups {
+		texts[g.ID] = g
+	}
 	if err := exactKeys("the review", top, topKeys); err != nil {
 		return nil, nil, err
 	}
@@ -83,10 +95,15 @@ func Validate(data []byte, aud *audit.Audit, inv *inventory.Inventory) (*Review,
 	}
 	var all []Entry
 	for i, raw := range rawEntries {
+		raw, group, err := withGroup(raw, texts)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: findings[%d]: %v", ErrInvalid, i, err)
+		}
 		e, err := decodeEntry(raw)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: findings[%d]: %v", ErrInvalid, i, err)
 		}
+		e.Group = group
 		all = append(all, e)
 	}
 	// Only the first messages are kept: the agent controls the file, and each line could cost one.
@@ -177,6 +194,16 @@ func Validate(data []byte, aud *audit.Audit, inv *inventory.Inventory) (*Review,
 		reached[r.Item] = true
 		out.Reach = append(out.Reach, r)
 	}
+	used := map[string]bool{}
+	for _, e := range out.Findings {
+		used[e.Group] = true
+	}
+	for _, g := range groups {
+		if used[g.ID] {
+			out.Groups = append(out.Groups, g)
+			delete(used, g.ID)
+		}
+	}
 	out.NotReviewed = notReviewed(aud, out.Findings)
 	if len(ids) > 0 && len(out.NotReviewed) == len(ids) {
 		return nil, nil, fmt.Errorf("%w: it addresses none of the %d findings in audit.json (%d entries dropped%s)", ErrInvalid, len(ids), ndropped, firstReasons(dropped))
@@ -214,6 +241,30 @@ func shorten(id string) string {
 		return strings.ToValidUTF8(id[:80], "") + "…"
 	}
 	return id
+}
+
+// withGroup writes out an entry that names its group as the entry it stands for.
+func withGroup(raw json.RawMessage, texts map[string]GroupText) (json.RawMessage, string, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return nil, "", err
+	}
+	if keys["group"] == nil {
+		return raw, "", nil
+	}
+	var id string
+	json.Unmarshal(keys["group"], &id)
+	g, ok := texts[id]
+	if !ok {
+		return nil, "", fmt.Errorf("the review has no group %q", shorten(id))
+	}
+	delete(keys, "group")
+	keys["reasoning"], _ = json.Marshal(g.Reasoning)
+	keys["evidence"], _ = json.Marshal(nonNil(g.Evidence))
+	keys["sources"], _ = json.Marshal(nonNil(g.Sources))
+	keys["fix"], keys["corrections"], keys["item"], keys["vulnerability"] = json.RawMessage(`[]`), json.RawMessage(`[]`), json.RawMessage(`null`), json.RawMessage(`null`)
+	data, err := json.Marshal(keys)
+	return data, id, err
 }
 
 func decodeEntry(raw json.RawMessage) (Entry, error) {
@@ -317,4 +368,11 @@ func strict(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	return dec.Decode(v)
+}
+
+func nonNil(l []string) []string {
+	if l == nil {
+		return []string{}
+	}
+	return l
 }

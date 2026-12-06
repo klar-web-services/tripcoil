@@ -8,12 +8,14 @@ import (
 )
 
 type JSONReport struct {
-	Run      *run.Record       `json:"run"`
-	Summary  *string           `json:"summary"`
-	Findings []JSONFinding     `json:"findings"`
-	Added    []review.Entry    `json:"added"`
-	Coverage []JSONGap         `json:"coverage"`
-	Errors   []problem.Problem `json:"errors"`
+	Run      *run.Record    `json:"run"`
+	Summary  *string        `json:"summary"`
+	Findings []JSONFinding  `json:"findings"`
+	Added    []review.Entry `json:"added"`
+	// ReviewGroups hold the reasoning, evidence and sources a finding's review takes from its group.
+	ReviewGroups []review.GroupText `json:"reviewGroups"`
+	Coverage     []JSONGap          `json:"coverage"`
+	Errors       []problem.Problem  `json:"errors"`
 
 	Verdict   run.Verdict     `json:"verdict"`
 	Host      *JSONHost       `json:"host"`
@@ -39,13 +41,16 @@ type JSONGap struct {
 }
 
 func JSON(in Input) JSONReport {
-	out := JSONReport{Run: in.Run, Findings: []JSONFinding{}, Added: []review.Entry{}, Coverage: []JSONGap{}, Errors: in.Run.Errors}
+	out := JSONReport{Run: in.Run, Findings: []JSONFinding{}, Added: []review.Entry{}, ReviewGroups: []review.GroupText{}, Coverage: []JSONGap{}, Errors: in.Run.Errors}
 	if out.Errors == nil {
 		out.Errors = []problem.Problem{}
 	}
 	entries := in.Review.Index()
 	if in.Review != nil {
 		out.Summary = &in.Review.Summary
+		if in.Review.Groups != nil {
+			out.ReviewGroups = in.Review.Groups
+		}
 		for _, e := range in.Review.Findings {
 			if e.Verdict == review.Added {
 				out.Added = append(out.Added, e)

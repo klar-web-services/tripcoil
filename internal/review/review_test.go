@@ -137,6 +137,8 @@ func TestValidateInvalid(t *testing.T) {
 		"evidence null":        output(entry(map[string]any{"evidence": nil})),
 		"correction extra key": output(entry(map[string]any{"verdict": "corrected", "corrections": []any{map[string]any{"field": "a", "old": "b", "new": "c", "why": "d", "x": 1}}})),
 		"too large":            append(output(), make([]byte, MaxOutput)...),
+		"unknown group":        []byte(`{"summary":"s","findings":[{"findingId":"f:1","verdict":"confirmed","exploitability":"unknown","priority":"none","group":"g1"}],"coverageNotes":[],"reach":[],"actions":[],"groups":[]}`),
+		"groups not a list":    []byte(`{"summary":"s","findings":[],"coverageNotes":[],"reach":[],"actions":[],"groups":{}}`),
 		"addresses nothing":    output(),
 		"only unknown IDs":     output(entry(map[string]any{"findingId": "CVE-2026-1234"}), entry(map[string]any{"findingId": "CVE-2026-1235"})),
 		"only added findings":  output(entry(map[string]any{"findingId": "added:1", "verdict": "added", "item": "proc:aaaa", "vulnerability": "CVE-2026-1", "sources": []string{"https://x"}})),

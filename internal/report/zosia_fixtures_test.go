@@ -18,6 +18,13 @@ var updateZosia = flag.Bool("update-zosia", false, "rewrite testdata/zosia/*.jso
 func TestZosiaFixtures(t *testing.T) {
 	ok := map[string]string{"inventory": "ok", "audit": "ok", "review": "ok"}
 	reach := reachInput()
+	// The not exploitable finding shares its group's texts, as a guided review writes it.
+	for i, e := range reach.Review.Findings {
+		if e.FindingID == "f:0000000000000003" {
+			reach.Review.Findings[i].Group = "g1"
+			reach.Review.Groups = []review.GroupText{{ID: "g1", Reasoning: e.Reasoning, Evidence: append([]string{}, e.Evidence...), Sources: []string{}}}
+		}
+	}
 	reviewed := Input{Run: record(ok), Inventory: hostInventory(), Audit: reach.Audit, Review: reach.Review, Reach: reach.Reach}
 	auditOnly := Input{Run: record(map[string]string{"inventory": "ok", "audit": "ok"}), Inventory: hostInventory(), Audit: cardAudit(),
 		Reach: reach.Reach, NoReview: "review.agent is none"}

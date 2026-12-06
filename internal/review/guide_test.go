@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -322,5 +323,44 @@ func TestGuidedReviewShowsWhichQuestion(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("no %q in %q", want, b.String())
 		}
+	}
+}
+
+func TestGuidedReviewWritesAGroupsTextsOnce(t *testing.T) {
+	m := newMachine(t)
+	zlib := m.g.Audit.Findings[2]
+	zlib.ID, zlib.Vulnerability.ID = "f:0000000000000005", "CVE-0005"
+	m.g.Audit.Findings = append(m.g.Audit.Findings, zlib)
+	m.g.Groups = review.GroupFindings(m.g.Audit, m.g.Inventory)
+	out, rev, err := m.run(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := rev.Index()
+	three, five := idx["f:0000000000000003"], idx["f:0000000000000005"]
+	if three.Group == "" || five.Group != three.Group || three.Reasoning == "" || five.Reasoning != three.Reasoning || idx["f:0000000000000002"].Group != "" {
+		t.Fatalf("entries: %+v", rev.Findings)
+	}
+	// Another group may say the same.
+	want := 0
+	for _, g := range rev.Groups {
+		if g.Reasoning == three.Reasoning {
+			want++
+		}
+	}
+	if n := strings.Count(string(out.Data), strconv.Quote(three.Reasoning)); n != want {
+		t.Errorf("the reasoning of %d groups is written %d times:\n%s", want, n, out.Data)
+	}
+
+	// review.json holds the texts once as well, and loads as the review it was.
+	data, _ := json.Marshal(rev)
+	if n := strings.Count(string(data), strconv.Quote(three.Reasoning)); n != want {
+		t.Errorf("review.json writes the group's reasoning %d times:\n%s", n, data)
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "review.json"), data, 0o600)
+	loaded, err := review.Load(dir)
+	if err != nil || fmt.Sprint(loaded.Index()) != fmt.Sprint(idx) {
+		t.Errorf("loaded %v\n%+v\nwant %+v", err, loaded.Index(), idx)
 	}
 }

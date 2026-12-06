@@ -54,6 +54,16 @@ type Review struct {
 	Reach         []ReachEntry `json:"reach"`
 	CoverageNotes []string     `json:"coverageNotes"`
 	NotReviewed   []string     `json:"notReviewed"`
+	// Groups hold what the reviewer wrote once for all findings of a group (2.3.0 on): an entry with
+	// a group takes its reasoning, evidence and sources from it.
+	Groups []GroupText `json:"groups,omitempty"`
+}
+
+type GroupText struct {
+	ID        string   `json:"id"`
+	Reasoning string   `json:"reasoning"`
+	Evidence  []string `json:"evidence"`
+	Sources   []string `json:"sources"`
 }
 
 type Entry struct {
@@ -74,6 +84,35 @@ type Entry struct {
 	Reach string `json:"reach,omitempty"`
 	// Adjusted is set when ApplyReach lowered the finding.
 	Adjusted *Adjusted `json:"adjusted,omitempty"`
+	// Group names the review's GroupText whose reasoning, evidence and sources are the entry's.
+	Group string `json:"group,omitempty"`
+}
+
+// MarshalJSON leaves out what the entry's group holds.
+func (e Entry) MarshalJSON() ([]byte, error) {
+	type plain Entry
+	if e.Group == "" {
+		return json.Marshal(plain(e))
+	}
+	return json.Marshal(struct {
+		plain
+		Reasoning string   `json:"reasoning,omitempty"`
+		Evidence  []string `json:"evidence,omitempty"`
+		Sources   []string `json:"sources,omitempty"`
+	}{plain: plain(e)})
+}
+
+// expand gives each entry with a group its group's texts.
+func (r *Review) expand() {
+	texts := map[string]GroupText{}
+	for _, g := range r.Groups {
+		texts[g.ID] = g
+	}
+	for i, e := range r.Findings {
+		if g, ok := texts[e.Group]; ok {
+			r.Findings[i].Reasoning, r.Findings[i].Evidence, r.Findings[i].Sources = g.Reasoning, g.Evidence, g.Sources
+		}
+	}
 }
 
 type Correction struct {
@@ -92,6 +131,7 @@ func Load(runDir string) (*Review, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, err
 	}
+	r.expand()
 	return &r, nil
 }
 

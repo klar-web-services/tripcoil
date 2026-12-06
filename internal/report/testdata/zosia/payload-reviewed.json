@@ -182,10 +182,10 @@
         "verdict": "confirmed",
         "exploitability": "not_exploitable",
         "priority": "none",
-        "reasoning": "The shop never calls lodash's template function.",
         "fix": [
           "upgrade lodash when convenient"
-        ]
+        ],
+        "group": "g1"
       }
     },
     {
@@ -371,6 +371,14 @@
         "priority": "now",
         "rule": "lan"
       }
+    }
+  ],
+  "reviewGroups": [
+    {
+      "id": "g1",
+      "reasoning": "The shop never calls lodash's template function.",
+      "evidence": [],
+      "sources": []
     }
   ],
   "coverage": [

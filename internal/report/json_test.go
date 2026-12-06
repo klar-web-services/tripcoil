@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/klar-web-services/tripcoil/internal/review"
 )
 
 func TestJSON(t *testing.T) {
@@ -40,5 +42,19 @@ func TestJSON(t *testing.T) {
 	data, _ = json.Marshal(JSON(Input{Run: r, Inventory: hostInventory(), Audit: hostAudit()}))
 	if !strings.Contains(string(data), `"summary":null`) || !strings.Contains(string(data), `"review":null`) || !strings.Contains(string(data), `"added":[]`) {
 		t.Errorf("audit-only: %s", data[:300])
+	}
+}
+
+func TestJSONWritesAGroupsTextsOnce(t *testing.T) {
+	rev := hostReview()
+	rev.Groups = []review.GroupText{{ID: "g1", Reasoning: "Shared reasoning.", Evidence: []string{"inventory.json"}, Sources: []string{}}}
+	for i := range rev.Findings {
+		if rev.Findings[i].FindingID == "f:0000000000000001" {
+			rev.Findings[i].Group, rev.Findings[i].Reasoning = "g1", "Shared reasoning."
+		}
+	}
+	data, _ := json.Marshal(JSON(Input{Run: record(map[string]string{"review": "ok"}), Inventory: hostInventory(), Audit: hostAudit(), Review: rev}))
+	if n := strings.Count(string(data), `"Shared reasoning."`); n != 1 || !strings.Contains(string(data), `"reviewGroups":[{"id":"g1"`) || !strings.Contains(string(data), `"group":"g1"`) {
+		t.Errorf("the group's reasoning is written %d times:\n%s", n, data)
 	}
 }

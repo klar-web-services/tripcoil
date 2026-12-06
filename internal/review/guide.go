@@ -97,6 +97,8 @@ type Guide struct {
 	asked, left, failed int
 	problems            []problem.Problem
 	notes               []string
+	// groups are the texts the entries of whole groups share.
+	groups []GroupText
 	// pending are the notes of the last answer, until a part of it is kept: they stay with that part.
 	pending []string
 	// err ends the review; last is the failure of the last question that got no answer.
@@ -266,7 +268,11 @@ func (g *Guide) Run(ctx context.Context, ask Asker) (Outcome, error) {
 	if notes == nil {
 		notes = []string{}
 	}
-	data, err := json.Marshal(map[string]any{"summary": summary, "coverageNotes": notes, "reach": reachList, "actions": cards, "findings": entries})
+	groups := g.groups
+	if groups == nil {
+		groups = []GroupText{}
+	}
+	data, err := json.Marshal(map[string]any{"summary": summary, "coverageNotes": notes, "reach": reachList, "actions": cards, "findings": entries, "groups": groups})
 	return Outcome{Data: data, Asked: g.asked, Left: g.left, Problems: g.problems}, err
 }
 
@@ -516,8 +522,17 @@ func (g *Guide) judge(ctx context.Context, ask Asker, reach map[string]json.RawM
 			}
 			list, _ := groupEntries(p.answer.Answer, p.findings)
 			matter := 0
+			group := ""
 			for _, e := range list {
-				entries = append(entries, e.raw)
+				raw := e.raw
+				if e.whole {
+					if group == "" {
+						group = fmt.Sprintf("g%d", len(g.groups)+1)
+						g.groups = append(g.groups, GroupText{ID: group, Reasoning: e.Reasoning, Evidence: nonNil(e.Evidence), Sources: nonNil(e.Sources)})
+					}
+					raw = sharing(raw, group)
+				}
+				entries = append(entries, raw)
 				if e.Exploitability == Exploitable || e.Exploitability == Conditional {
 					matter++
 					if j.worst != Exploitable {
@@ -554,6 +569,20 @@ func (g *Guide) judge(ctx context.Context, ask Asker, reach map[string]json.RawM
 type judgedEntry struct {
 	Entry
 	raw json.RawMessage
+	// whole: the entry is the group's answer, not an exception.
+	whole bool
+}
+
+// sharing is the entry of a finding of a whole group without the texts the group holds once.
+func sharing(raw json.RawMessage, group string) json.RawMessage {
+	var keys map[string]json.RawMessage
+	json.Unmarshal(raw, &keys)
+	for _, k := range []string{"reasoning", "evidence", "sources", "fix", "corrections", "item", "vulnerability"} {
+		delete(keys, k)
+	}
+	keys["group"], _ = json.Marshal(group)
+	data, _ := json.Marshal(keys)
+	return data
 }
 
 // groupEntries writes the entry of every finding of a group from the group's answer, and says why
@@ -587,7 +616,8 @@ func groupEntries(raw json.RawMessage, findings []*audit.Finding) ([]judgedEntry
 	var out []judgedEntry
 	for _, f := range findings {
 		data := own[f.ID]
-		if data == nil {
+		shared := data == nil
+		if shared {
 			whole["findingId"] = f.ID
 			data, _ = json.Marshal(whole)
 		}
@@ -600,7 +630,7 @@ func groupEntries(raw json.RawMessage, findings []*audit.Finding) ([]judgedEntry
 		if err != nil {
 			return nil, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
 		}
-		out = append(out, judgedEntry{e, data})
+		out = append(out, judgedEntry{e, data, shared})
 	}
 	return out, ""
 }
