@@ -56,6 +56,6 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/klar-web-services/tripcoil/internal/buildinfo.Version=$VERSION" -o build/x86_64-unknown-linux-gnu/tripcoil ./cmd/tripcoil
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/klar-web-services/tripcoil/internal/buildinfo.Version=$VERSION" -o build/aarch64-unknown-linux-gnu/tripcoil ./cmd/tripcoil
       - name: shearbolt
-        uses: klar-web-services/shearbolt@5e5f2a1c849180781fb68e7beb9dc31051b0557c # v1.8.0
+        uses: klar-web-services/shearbolt@v1
         with:
           zosia-secret: ${{ secrets.ZOSIA_SECRET }}
