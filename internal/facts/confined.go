@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -229,4 +230,37 @@ func (r *confined) list(dir string) ([]string, error) {
 		return err
 	})
 	return names, err
+}
+
+// dial connects to a Unix socket below the process's root, with the process's rights to it.
+func (r *confined) dial(path string) (net.Conn, error) {
+	var conn net.Conn
+	err := r.as(func() error {
+		how := unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS}
+		handle, err := unix.Openat2(int(r.root.Fd()), path, &how)
+		if err != nil {
+			return &os.PathError{Op: "open", Path: path, Err: err}
+		}
+		defer unix.Close(handle)
+		var st unix.Stat_t
+		if err := unix.Fstat(handle, &st); err != nil {
+			return &os.PathError{Op: "stat", Path: path, Err: err}
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+			return &os.PathError{Op: "open", Path: path, Err: errors.New("not a socket")}
+		}
+		fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		f := os.NewFile(uintptr(fd), path)
+		defer f.Close()
+		// Connecting through the handle checks the rights to the socket, not those to the path.
+		if err := unix.Connect(fd, &unix.SockaddrUnix{Name: "/proc/self/fd/" + strconv.Itoa(handle)}); err != nil {
+			return &os.PathError{Op: "connect", Path: path, Err: err}
+		}
+		conn, err = net.FileConn(f)
+		return err
+	})
+	return conn, err
 }

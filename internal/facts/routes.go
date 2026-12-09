@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path"
@@ -144,7 +146,9 @@ const (
 	// file a local user may have written.
 	maxRouteBytes = 16 << 20
 	maxRouteTime  = 10 * time.Second
-	maxRoutesTime = 60 * time.Second
+	// How long a Tailscale in a container may take to say what it serves.
+	tailscaleTimeout = 5 * time.Second
+	maxRoutesTime    = 60 * time.Second
 	// How many of a program's hostnames are looked up, how long one lookup may take, and all of them.
 	maxResolved    = 16
 	resolveTimeout = 2 * time.Second
@@ -681,7 +685,7 @@ func (c collector) routes(n Network, conts []Container, a Addresses) Routes {
 			}
 			if name == "tailscaled" {
 				if !asked {
-					c.tailscale(it, add)
+					c.tailscale(it, pid, add)
 				}
 				asked = true
 				continue
@@ -743,15 +747,15 @@ func (c collector) routes(n Network, conts []Container, a Addresses) Routes {
 }
 
 // tailscale asks Tailscale what it serves: Funnel publishes to the internet, Serve to the tailnet.
-func (c collector) tailscale(it inventory.Item, add func(inventory.Item, string, string, parsed, bool)) {
-	// The tailscale command on this machine asks this machine's Tailscale, not one in a container.
-	if it.Kind == inventory.KindContainer {
-		add(it, "tailscaled", ViaTunnel, gapOnly("Tailscale runs in a container: what it serves cannot be asked from outside"), false)
-		return
-	}
+func (c collector) tailscale(it inventory.Item, pid int, add func(inventory.Item, string, string, parsed, bool)) {
 	var out []byte
-	_, err := c.d.LookPath("tailscale")
-	if err == nil {
+	var err error
+	// The tailscale command on this machine asks this machine's Tailscale, not one in a container:
+	// that one is asked through its own socket.
+	container := it.Kind == inventory.KindContainer
+	if container {
+		out, err = c.serveConfig(pid)
+	} else if _, err = c.d.LookPath("tailscale"); err == nil {
 		out, err = c.d.Run(c.ctx, "tailscale", "serve", "status", "--json")
 	}
 	if err != nil {
@@ -766,9 +770,46 @@ func (c collector) tailscale(it inventory.Item, add func(inventory.Item, string,
 	if len(public.targets)+len(public.gaps) > 0 {
 		add(it, "tailscaled", ViaTunnel, public, false)
 	}
-	if len(tailnet.targets)+len(tailnet.gaps) > 0 {
+	// One in a container takes connections from the tailnet into the container, whatever it serves.
+	if container || len(tailnet.targets)+len(tailnet.gaps) > 0 {
 		add(it, "tailscaled", ViaProxy, tailnet, true)
 	}
+}
+
+// serveConfig asks the tailscaled with pid, through the socket it names below its root, what it
+// serves: what `tailscale serve status --json` prints.
+func (c collector) serveConfig(pid int) ([]byte, error) {
+	s, err := c.routeSource(pid, "tailscaled", time.Now().Add(maxRouteTime))
+	if err != nil {
+		return nil, err
+	}
+	defer s.r.close()
+	socket := s.flag("--socket", "-socket")
+	if socket == "" {
+		socket = "/var/run/tailscale/tailscaled.sock"
+	}
+	conn, err := s.r.dial(s.abs(s.cwd, socket))
+	if err != nil {
+		return nil, err
+	}
+	client := http.Client{Timeout: tailscaleTimeout, Transport: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil },
+	}}
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, "http://local-tailscaled.sock/localapi/v0/serve-config", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Sec-Tailscale", "localapi")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("its local API answered %s", resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxConfigFile))
 }
 
 // Names every machine has for itself, and the names a container has for the machine it runs on.

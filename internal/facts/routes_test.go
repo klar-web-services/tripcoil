@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -560,10 +563,76 @@ func TestRoutesOfEveryProcess(t *testing.T) {
 		t.Errorf("without a resolver: %s", resolvedOf(p))
 	}
 
-	// A Tailscale in a container cannot be asked with this machine's command.
+	// A Tailscale in a container whose socket is not there cannot be asked, and is not asked with this machine's command.
 	proc(t, root, 850, "tailscaled", root, []string{"tailscaled"})
 	sidecar := inventory.Item{ID: "container:ts", Kind: inventory.KindContainer, Name: "ts", PIDs: []int{850}}
-	if p := run([]inventory.Item{sidecar}, nil)["container:ts/tailscaled"]; p.Kind != ViaTunnel || p.Complete || !strings.Contains(strings.Join(p.Gaps, " "), "in a container") {
+	if p := run([]inventory.Item{sidecar}, nil)["container:ts/tailscaled"]; p.Kind != ViaTunnel || p.Complete || !strings.Contains(strings.Join(p.Gaps, " "), "could not be asked") {
 		t.Errorf("a Tailscale sidecar: %+v", p)
+	}
+}
+
+// A Tailscale in a container is asked through its own socket, found below the container's root: Serve
+// offers to the tailnet, Funnel publishes to the internet.
+func TestRoutesTailscaleInContainer(t *testing.T) {
+	root := t.TempDir()
+	guest, err := os.MkdirTemp("/tmp", "tc") // a socket's path has room for 108 bytes only
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(guest) })
+	if err := os.Mkdir(filepath.Join(guest, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serve := `{"TCP":{"443":{"HTTPS":true},"5432":{"TCPForward":"db:5432"}},"Web":{"pan.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:80"}}}}}`
+	ln, err := net.Listen("unix", filepath.Join(guest, "tmp/tailscaled.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/localapi/v0/serve-config" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, serve)
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	proc(t, root, 850, "tailscaled", guest, []string{"tailscaled", "--tun=userspace-networking", "--socket=/tmp/tailscaled.sock"})
+	inv := &inventory.Inventory{Items: []inventory.Item{
+		{ID: "container:pan", Kind: inventory.KindContainer, Name: "pan", PIDs: []int{850}},
+		{ID: "container:db", Kind: inventory.KindContainer, Name: "db"},
+	}}
+	conts := []Container{{Item: "container:pan", Name: "pan", Names: []string{"pan"}}, {Item: "container:db", Name: "db", Names: []string{"db"}}}
+	c := collector{ctx: context.Background(), inv: inv, d: Deps{Root: root, Run: func(context.Context, string, ...string) ([]byte, error) {
+		t.Error("a command was run")
+		return nil, nil
+	}}}
+	byKind := func() map[string]string {
+		got := map[string]string{}
+		for _, p := range c.routes(Network{}, conts, Addresses{}).Programs {
+			got[p.Kind] = routesOf(Routes{Programs: []RouteProgram{p}})[p.Item+"/"+p.Program]
+		}
+		return got
+	}
+	if got := byKind(); !reflect.DeepEqual(got, map[string]string{ViaProxy: "proxy complete=true 127.0.0.1:80=container:pan db:5432=container:db (tailnet)"}) {
+		t.Errorf("Serve: %v", got)
+	}
+
+	serve = `{"TCP":{"443":{"HTTPS":true}},"Web":{"pan.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:80"}}}},"AllowFunnel":{"pan.ts.net:443":true}}`
+	if got := byKind(); got[ViaTunnel] != "tunnel complete=true 127.0.0.1:80=container:pan" || got[ViaProxy] == "" {
+		t.Errorf("Funnel: %v", got)
+	}
+
+	// Serving nothing, it still takes connections from the tailnet into the container.
+	serve = `{}`
+	if got := byKind(); len(got) != 1 || !strings.HasPrefix(got[ViaProxy], "proxy complete=true") || !strings.HasSuffix(got[ViaProxy], "(tailnet)") {
+		t.Errorf("nothing served: %v", got)
+	}
+
+	// Without --socket it is asked at its default place; a socket that is not there leaves it unknown.
+	write(t, root, "proc/850/cmdline", "tailscaled\x00")
+	if p := c.routes(Network{}, conts, Addresses{}).Programs[0]; p.Kind != ViaTunnel || p.Complete || !strings.Contains(strings.Join(p.Gaps, " "), "could not be asked") {
+		t.Errorf("no socket: %+v", p)
 	}
 }

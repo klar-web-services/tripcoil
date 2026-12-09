@@ -226,10 +226,17 @@ func (c collector) reach(n Network, conts []Container, a Addresses, routes Route
 		}
 		return ReachInternet
 	}
+	// A Tailscale in a container forwards what comes from the tailnet into the container. The
+	// machine's own Tailscale is its tailscale0 interface, which the sockets already count.
 	for _, p := range routes.Programs {
-		if p.Kind == ViaTunnel {
+		switch {
+		case p.Kind == ViaTunnel:
 			e := entry(p.Item)
 			e.Default, e.Via = ReachInternet, ViaTunnel
+		case p.Tailnet && slices.ContainsFunc(conts, func(ct Container) bool { return ct.Item == p.Item }):
+			if e := entry(p.Item); ReachRank(e.Default) < ReachRank(ReachTailnet) {
+				e.Default, e.Via = ReachTailnet, ViaProxy
+			}
 		}
 	}
 	// An item a program routes to is reachable from wherever the program is. Programs route to each

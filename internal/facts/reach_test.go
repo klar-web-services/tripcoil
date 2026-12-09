@@ -520,3 +520,18 @@ func TestReachPastTheFirewall(t *testing.T) {
 		t.Errorf("without rules Tripcoil can read: %s, %+v", got, r.Items[0].Sockets)
 	}
 }
+
+// A container with a Tailscale of its own is reached from the tailnet, through it, even when it
+// serves nothing; with Funnel, from the internet.
+func TestReachTailscaleInContainer(t *testing.T) {
+	c := collector{ctx: context.Background(), d: Deps{Root: t.TempDir()}, inv: &inventory.Inventory{}}
+	conts := []Container{{Item: "container:pan", Name: "pan"}}
+	serve := Routes{Programs: []RouteProgram{{Item: "container:pan", Program: "tailscaled", Kind: ViaProxy, Tailnet: true, Complete: true, Targets: []RouteTarget{}}}}
+	if got := summary(c.reach(Network{}, conts, Addresses{}, serve)); got["container:pan"] != "tailnet proxy" {
+		t.Errorf("Serve: %v", got)
+	}
+	funnel := Routes{Programs: append(serve.Programs, RouteProgram{Item: "container:pan", Program: "tailscaled", Kind: ViaTunnel, Complete: true, Targets: []RouteTarget{}})}
+	if got := summary(c.reach(Network{}, conts, Addresses{}, funnel)); got["container:pan"] != "internet tunnel" {
+		t.Errorf("Funnel: %v", got)
+	}
+}
