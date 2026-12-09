@@ -149,6 +149,12 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 	}
 
 	line := progress.From(ctx)
+	if line == nil {
+		line = progress.New(nil, 5, time.Now, nil)
+		ctx, stderr = progress.With(ctx, line), io.MultiWriter(stderr, line)
+	}
+	line.Publish(filepath.Join(d.stateDir, progress.File), id, trigger)
+	defer line.Finish()
 	line.Step(1, "Inventory")
 	settings := zosiaSettings(ctx, d, cfg, rec)
 	clock, err := waiting.Read(d.stateDir)

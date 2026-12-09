@@ -12,6 +12,7 @@ import (
 	"github.com/klar-web-services/tripcoil/internal/config"
 	"github.com/klar-web-services/tripcoil/internal/daemon"
 	"github.com/klar-web-services/tripcoil/internal/problem"
+	"github.com/klar-web-services/tripcoil/internal/progress"
 	"github.com/klar-web-services/tripcoil/internal/run"
 	"github.com/klar-web-services/tripcoil/internal/setup"
 )
@@ -19,7 +20,8 @@ import (
 const statusUsage = `Usage: tripcoil status
 
 Print the service's state, the last and next run, the last reviewed run, the failures in a row,
-the age of the vulnerability data and the agent CLI, as root.
+the age of the vulnerability data and the agent CLI, as root. A run in progress is shown as
+tripcoil run shows it, on a terminal until it ends.
 `
 
 func runStatus(args []string, stdout, stderr io.Writer, d deps) int {
@@ -72,7 +74,10 @@ func runStatus(args []string, stdout, stderr io.Writer, d deps) int {
 		line("Last run", fmt.Sprintf("%s, %s, %s", st.LastRun, st.LastStatus, when(st.LastRunAt, now)))
 		last, _ = run.ReadRecord(filepath.Join(d.stateDir, "runs", st.LastRun))
 	}
+	busy, _ := run.Busy(d.stateDir)
 	switch {
+	case busy:
+		line("Next run", "in progress now")
 	case !running:
 		line("Next run", "none: the service is not running")
 	case daemon.Wait(st.LastRunAt, time.Time{}, cfg.Interval.Std(), now) <= 0:
@@ -125,7 +130,39 @@ func runStatus(args []string, stdout, stderr io.Writer, d deps) int {
 	default:
 		line("Agent CLI", fmt.Sprintf("%s, version unknown until a review has run", cfg.Review.Agent))
 	}
+	if busy {
+		showRun(stdout, d)
+	}
 	return 0
+}
+
+// showRun shows the run in progress as tripcoil run shows it: on a terminal until it ends, elsewhere once.
+func showRun(stdout io.Writer, d deps) {
+	path := filepath.Join(d.stateDir, progress.File)
+	f := progress.Terminal(stdout)
+	if f == nil {
+		if s, ok, _ := progress.Read(path); ok && !s.Finished {
+			fmt.Fprintf(stdout, "\nRun %s (%s) in progress:\n", s.RunID, s.Trigger)
+			progress.Show(stdout, s, d.now)
+		}
+		return
+	}
+	fmt.Fprintln(stdout, "\nRun in progress (Ctrl-C stops watching, not the run):")
+	ctx, stop := d.interrupts()
+	defer stop()
+	l := progress.Start(f, 0)
+	s := progress.Follow(ctx, l, path, func() bool { b, _ := run.Busy(d.stateDir); return b }, 250*time.Millisecond)
+	l.Stop()
+	switch {
+	case ctx.Err() != nil || s.RunID == "":
+	case !s.Finished:
+		fmt.Fprintln(stdout, "The run stopped before it finished; see the service's log.")
+	default:
+		dir := filepath.Join(d.stateDir, "runs", s.RunID)
+		if rec, err := run.ReadRecord(dir); err == nil {
+			printRun(stdout, d.sudo, rec, dir, false)
+		}
+	}
 }
 
 func when(t, now time.Time) string {

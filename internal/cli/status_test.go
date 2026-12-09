@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klar-web-services/tripcoil/internal/progress"
 	"github.com/klar-web-services/tripcoil/internal/run"
 	"github.com/klar-web-services/tripcoil/internal/setup"
 )
@@ -145,5 +146,49 @@ func TestStatusZosia(t *testing.T) {
 	dispatch([]string{"status"}, &out, &errb, d)
 	if !strings.Contains(out.String(), "Zosia:             secret file unusable: zosia.secretFile /etc/tripcoil/zosia.secret must be owned by root\n") {
 		t.Errorf("got\n%s", out.String())
+	}
+}
+
+func TestRunPublishesItsProgress(t *testing.T) {
+	d := testDeps(t, sampleInventory(), nil)
+	var out, errb bytes.Buffer
+	dispatch([]string{"run", "--no-review"}, &out, &errb, d)
+	s, ok, err := progress.Read(filepath.Join(d.stateDir, progress.File))
+	if !ok || err != nil || s.RunID != runID || s.Trigger != "manual" || !s.Finished {
+		t.Fatalf("progress %+v, %v, %v", s, ok, err)
+	}
+	for _, step := range []string{"1/5 Inventory", "2/5 Audit", "3/5 Facts", "4/5 AI review", "5/5 Report"} {
+		if !strings.Contains(s.Out, step) {
+			t.Fatalf("no %q in %q", step, s.Out)
+		}
+	}
+}
+
+func TestStatusShowsTheRunInProgress(t *testing.T) {
+	d := testDeps(t, nil, nil)
+	d.now = func() time.Time { return time.Date(2026, 12, 9, 10, 0, 10, 0, time.UTC) }
+	unlock, err := run.Lock(d.stateDir, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	l := progress.New(nil, 5, func() time.Time { return start }, nil)
+	l.Publish(filepath.Join(d.stateDir, progress.File), runID, "schedule")
+	l.Step(1, "Inventory")
+	l.End("ok")
+	l.Step(2, "Audit")
+	l.Detail("vulnerability database")
+
+	var out, errb bytes.Buffer
+	if code := dispatch([]string{"status"}, &out, &errb, d); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "Next run:          in progress now\n") {
+		t.Fatalf("output %q", out.String())
+	}
+	want := "\nRun " + runID + " (schedule) in progress:\n✓ 1/5 Inventory  0s\n⠋ 2/5 Audit · vulnerability database · 10s\n"
+	if !strings.HasSuffix(out.String(), want) {
+		t.Fatalf("output %q, want suffix %q", out.String(), want)
 	}
 }

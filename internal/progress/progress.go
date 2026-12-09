@@ -1,4 +1,5 @@
-// Package progress draws the one line on a terminal that shows how far a manual run is.
+// Package progress draws the one line on a terminal that shows how far a manual run is, and
+// publishes it to a file so tripcoil status can show any run the same way.
 package progress
 
 import (
@@ -18,8 +19,8 @@ var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "
 
 const barWidth = 20
 
-// Line is the progress line. All its methods do nothing on a nil Line, which is what runs without
-// a terminal get. Its Write puts text above the line, so other output does not tear it.
+// Line is the progress line. All its methods do nothing on a nil Line. A Line without a writer
+// draws nothing and only publishes. Its Write puts text above the line, so other output does not tear it.
 type Line struct {
 	mu    sync.Mutex
 	w     io.Writer
@@ -40,6 +41,12 @@ type Line struct {
 	// so a batch done at once at the start does not make it look fast.
 	base   int
 	baseAt time.Time
+
+	// out is what the run printed above the line; file, runID, trigger and finished are published.
+	out            strings.Builder
+	file           string
+	runID, trigger string
+	finished       bool
 }
 
 // Terminal is the file as a terminal, nil when it is none.
@@ -102,6 +109,7 @@ func (l *Line) Step(n int, name string) {
 	l.step, l.name, l.stageStart = n, name, l.now()
 	l.clearState()
 	l.draw()
+	l.save()
 }
 
 // End ends the current step with its stage status and leaves a line for it.
@@ -122,9 +130,13 @@ func (l *Line) End(status string) {
 	if status == "skipped" || status == "partial" || status == "failed" {
 		text += "  " + status
 	}
-	fmt.Fprintf(l.w, "\r\x1b[K%s\n", l.fit(text))
+	if l.w != nil {
+		fmt.Fprintf(l.w, "\r\x1b[K%s\n", l.fit(text))
+	}
+	l.out.WriteString(text + "\n")
 	l.name = ""
 	l.clearState()
+	l.save()
 }
 
 // Detail says what the step is doing now; it replaces a count.
@@ -137,6 +149,7 @@ func (l *Line) Detail(s string) {
 	l.clearState()
 	l.detail = s
 	l.draw()
+	l.save()
 }
 
 // Count shows a bar: done of total units.
@@ -151,6 +164,7 @@ func (l *Line) Count(done, total int, unit string) {
 	}
 	l.detail, l.count, l.total, l.unit = "", done, total, unit
 	l.draw()
+	l.save()
 }
 
 func (l *Line) clearState() {
@@ -161,6 +175,11 @@ func (l *Line) clearState() {
 func (l *Line) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.out.Write(p)
+	l.save()
+	if l.w == nil {
+		return len(p), nil
+	}
 	fmt.Fprint(l.w, "\r\x1b[K")
 	n, err := l.w.Write(p)
 	l.draw()
@@ -183,12 +202,14 @@ func (l *Line) Stop() {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	fmt.Fprint(l.w, "\r\x1b[K")
+	if l.w != nil {
+		fmt.Fprint(l.w, "\r\x1b[K")
+	}
 	l.name = ""
 }
 
 func (l *Line) draw() {
-	if l.name == "" {
+	if l.name == "" || l.w == nil {
 		return
 	}
 	fmt.Fprintf(l.w, "\r\x1b[K%s", l.fit(l.text()))

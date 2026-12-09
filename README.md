@@ -28,7 +28,7 @@ sudo tripcoil setup     # the agent's user, /etc/tripcoil/tripcoil.yaml and the 
 sudo tripcoil doctor    # checks the setup, the agent CLI and its sandbox, and the Zosia secret
 sudo tripcoil run       # one run now; the service runs every 6 hours
 sudo tripcoil report    # the latest report
-sudo tripcoil status    # the service, the last and next run, the last report sent to Zosia
+sudo tripcoil status    # the service, the last and next run, a run in progress, the last report sent to Zosia
 sudo tripcoil zosia connect # optional: send the reports to Zosia (see below)
 sudo tripcoil update    # the latest release, then restarts the service
 sudo tripcoil uninstall # removes Tripcoil; Node.js and Claude Code stay
