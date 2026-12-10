@@ -285,7 +285,7 @@ func findingLocation(locations []string) string {
 
 func (au *auditor) add(f Finding) {
 	f.ID = FindingID(f.Origin, f.Vulnerability.ID, f.Package)
-	if au.seen[f.ID] {
+	if au.seen[f.ID] || rejectedRecord(f.Vulnerability.Description) {
 		return
 	}
 	au.seen[f.ID] = true
@@ -293,6 +293,11 @@ func (au *auditor) add(f Finding) {
 	f.Risk = Risk(f.Vulnerability, f.Fix)
 	f.Remediation = au.rem.line(f)
 	au.a.Findings = append(au.a.Findings, f)
+}
+
+// rejectedRecord: the CVE was rejected, as a duplicate or as no vulnerability, so it is none.
+func rejectedRecord(description string) bool {
+	return strings.HasPrefix(description, "Rejected reason:") || strings.HasPrefix(description, "** REJECT **")
 }
 
 func vulnerability(v grype.Vulnerability, related []grype.Vulnerability) Vulnerability {

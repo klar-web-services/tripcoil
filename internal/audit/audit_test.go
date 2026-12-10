@@ -977,6 +977,29 @@ func TestAuditOneFindingPerID(t *testing.T) {
 	}
 }
 
+func TestAuditDropsRejectedVulnerabilities(t *testing.T) {
+	root, cache, inv := host(t)
+	g := hostScanner(root, cache)
+	rejected := vuln("CVE-2026-110928", "Medium", "not-fixed")
+	rejected.Description = "Rejected reason: CVE-2026-110928 has been marked as a duplicate of CVE-2026-106586."
+	old := vuln("CVE-2019-9001", "Medium", "not-fixed")
+	old.Description = "** REJECT ** DO NOT USE THIS CANDIDATE NUMBER."
+	g.vulns["lodash@4.17.20"] = append(g.vulns["lodash@4.17.20"], rejected, old)
+	a := Run(context.Background(), deps(root, cache, t.TempDir(), g, fakeKernel{}), inv)
+	for _, f := range a.Findings {
+		if slices.Contains([]string{"CVE-2026-110928", "CVE-2019-9001"}, f.Vulnerability.ID) {
+			t.Errorf("finding of the rejected %s", f.Vulnerability.ID)
+		}
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(a.Findings), func(f Finding) bool { return f.Package.Name != "lodash" })); n != 2 {
+		t.Fatalf("%d lodash findings for its 2 vulnerabilities that are not rejected", n)
+	}
+	related := []grype.Vulnerability{{ID: "CVE-2026-9002", Description: "Rejected reason: not a security issue."}}
+	if !rejectedRecord(vulnerability(vuln("CVE-2026-9002", "Medium", "not-fixed"), related).Description) {
+		t.Error("a record without a description is not rejected by its related record that is")
+	}
+}
+
 func TestAuditRunFolderUnwritable(t *testing.T) {
 	root, cache, inv := host(t)
 	runDir := filepath.Join(t.TempDir(), "run")
