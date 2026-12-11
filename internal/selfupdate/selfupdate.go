@@ -23,13 +23,20 @@ import (
 //go:embed release.pub
 var releaseKey string
 
+// testKey replaces the release key in the integration tests' builds (-ldflags -X).
+var testKey string
+
 const (
 	DefaultBase = "https://tools.klar.ws/tripcoil"
 	sigName     = "checksums.txt.sig"
 )
 
 func PublicKey() ed25519.PublicKey {
-	k, err := base64.StdEncoding.DecodeString(strings.TrimSpace(releaseKey))
+	text := releaseKey
+	if testKey != "" {
+		text = testKey
+	}
+	k, err := base64.StdEncoding.DecodeString(strings.TrimSpace(text))
 	if err != nil || len(k) != ed25519.PublicKeySize {
 		panic("release.pub is not a base64 Ed25519 public key")
 	}

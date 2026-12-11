@@ -41,7 +41,8 @@ func buildBinary(t *testing.T) string {
 		}
 		return bin
 	}
-	cmd := exec.Command("go", "build", "-o", bin, "github.com/klar-web-services/tripcoil/cmd/tripcoil")
+	cmd := exec.Command("go", "build", "-ldflags", "-X github.com/klar-web-services/tripcoil/internal/selfupdate.testKey="+testPublicKey(),
+		"-o", bin, "github.com/klar-web-services/tripcoil/cmd/tripcoil")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)

@@ -5,7 +5,9 @@ package integration
 import (
 	"archive/tar"
 	"compress/gzip"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -16,6 +18,13 @@ import (
 	"strings"
 	"testing"
 )
+
+// testPrivateKey signs the test releases; buildBinary's builds trust it instead of the release key.
+var testPrivateKey = ed25519.NewKeyFromSeed([]byte("tripcoil integration test key 32"))
+
+func testPublicKey() string {
+	return base64.StdEncoding.EncodeToString(testPrivateKey.Public().(ed25519.PublicKey))
+}
 
 func release(t *testing.T, bin, version string, bad bool) string {
 	t.Helper()
@@ -43,7 +52,11 @@ func release(t *testing.T, bin, version string, bad bool) string {
 	if bad {
 		sum[0] ^= 1
 	}
-	os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte(hex.EncodeToString(sum[:])+"  "+name+"\n"), 0o644)
+	sums := hex.EncodeToString(sum[:]) + "  " + name + "\n"
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(testPrivateKey, []byte("tripcoil v"+version+"\n"+sums)))
+	os.WriteFile(filepath.Join(dir, "checksums.txt.sig"), []byte(sig), 0o644)
+	sigSum := sha256.Sum256([]byte(sig))
+	os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte(sums+hex.EncodeToString(sigSum[:])+"  checksums.txt.sig\n"), 0o644)
 	os.WriteFile(filepath.Join(site, "latest"), []byte(version+"\n"), 0o644)
 	return site
 }

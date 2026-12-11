@@ -45,9 +45,11 @@ fi
 lastrun() { sed -n 's/.*"lastRun": "\([^"]*\)".*/\1/p' $S/state.json 2>/dev/null; }
 waitnew() { for i in $(seq 1 600); do l=$(lastrun); [ -n "$l" ] && [ "$l" != "$1" ] && return 0; sleep 1; done; return 1; }
 
-# tripcoil update's installer fetches the mounted release with this curl.
-printf '#!/bin/sh\ncp "/opt/release${2#http://release}" "$4"\n' >/usr/local/bin/curl && chmod 755 /usr/local/bin/curl
-export TRIPCOIL_BASE_URL=http://release
+# Tripcoil fetches the release's version and signature from this server; its installer fetches
+# the mounted release with this curl.
+/opt/tripcoil/releaseserver /opt/release 127.0.0.1:18080 >/dev/null 2>&1 &
+printf '#!/bin/sh\ncp "/opt/release${2#http://127.0.0.1:18080}" "$4"\n' >/usr/local/bin/curl && chmod 755 /usr/local/bin/curl
+export TRIPCOIL_BASE_URL=http://127.0.0.1:18080
 update() { tripcoil update >/tmp/update.out 2>&1; echo "$? $(tr '\n' '|' </tmp/update.out)"; }
 
 mkdir -p /etc/tripcoil
@@ -95,10 +97,12 @@ func TestService(t *testing.T) {
 	if err := os.Rename(buildBinary(t), filepath.Join(dir, "tripcoil")); err != nil {
 		t.Fatal(err)
 	}
-	stub := exec.Command("go", "build", "-o", filepath.Join(dir, "stubcli"), "./testdata/stubcli")
-	stub.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, err := stub.CombinedOutput(); err != nil {
-		t.Fatalf("go build stubcli: %v\n%s", err, out)
+	for _, tool := range []string{"stubcli", "releaseserver"} {
+		b := exec.Command("go", "build", "-o", filepath.Join(dir, tool), "./testdata/"+tool)
+		b.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if out, err := b.CombinedOutput(); err != nil {
+			t.Fatalf("go build %s: %v\n%s", tool, err, out)
+		}
 	}
 	site := release(t, filepath.Join(dir, "tripcoil"), "9.8.7", false)
 	cache := preparedCache(t)
