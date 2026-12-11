@@ -59,6 +59,8 @@ func testDeps(t *testing.T, inv *inventory.Inventory, err error) deps {
 		hangups:     func() <-chan struct{} { return nil },
 		after:       func(time.Duration) <-chan time.Time { return nil },
 		zosiaSecret: func(string) (string, bool, error) { return "", false, nil },
+		autoUpdate:  func(context.Context, io.Writer, io.Writer) bool { return false },
+		reexec:      func() error { t.Fatal("reexec must not run"); return nil },
 	}
 }
 

@@ -66,6 +66,8 @@ type deps struct {
 	doctor        doctorHost
 	uninstall     func(o setup.UninstallOptions, stdout io.Writer) error
 	update        func(stdout, stderr io.Writer) error
+	autoUpdate    func(ctx context.Context, stdout, stderr io.Writer) bool
+	reexec        func() error
 	hangups       func() <-chan struct{}
 	after         func(time.Duration) <-chan time.Time
 	zosiaSecret   func(path string) (secret string, connected bool, err error)
@@ -101,6 +103,8 @@ func defaultDeps() deps {
 		doctor:      hostDoctor(StateDir),
 		uninstall:   uninstallHost,
 		update:      updateHost,
+		autoUpdate:  autoUpdateHost,
+		reexec:      reexec,
 		hangups:     hangups,
 		after:       time.After,
 		zosiaSecret: defaultZosiaSecret,

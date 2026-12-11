@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/klar-web-services/tripcoil/internal/buildinfo"
 	"github.com/klar-web-services/tripcoil/internal/config"
 	"github.com/klar-web-services/tripcoil/internal/daemon"
 	"github.com/klar-web-services/tripcoil/internal/problem"
@@ -65,6 +67,8 @@ func runDaemon(args []string, stdout, stderr io.Writer, d deps) int {
 	if err := d.lowerPriority(); err != nil {
 		fmt.Fprintf(stderr, "tripcoil: cannot lower the daemon's priority: %s\n", strings.ReplaceAll(err.Error(), "\n", "; "))
 	}
+	updated := os.Getenv(updatedEnv) != ""
+	os.Unsetenv(updatedEnv)
 	ctx, stop := d.interrupts()
 	defer stop()
 	last := func() time.Time {
@@ -80,6 +84,12 @@ func runDaemon(args []string, stdout, stderr io.Writer, d deps) int {
 		Interval: func() time.Duration { return cfg.Interval.Std() },
 		Last:     last,
 		Run: func(ctx context.Context) {
+			if cfg.AutoUpdate && !updated && d.autoUpdate(ctx, stdout, stderr) {
+				if err := d.reexec(); err != nil {
+					fmt.Fprintf(stderr, "tripcoil: cannot start the new version, so this run uses %s: %v\n", buildinfo.Version, err)
+				}
+			}
+			updated = false
 			unlock, err := run.LockContext(ctx, d.stateDir, func() { fmt.Fprintln(stdout, "Waiting for a manual run to finish...") })
 			if err != nil {
 				if ctx.Err() == nil {

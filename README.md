@@ -43,9 +43,12 @@ Claude Code reviews run on your Claude subscription (Pro or Max), not API billin
 The review runs the CLI as the unprivileged user `tripcoil-agent` in an OS-enforced sandbox; on
 systemd it needs systemd 247 or later.
 
+Before each run, Tripcoil installs a newer release of the same major version and runs as that;
+`autoUpdate: false` in the configuration turns this off. A new major version needs `update`.
+
 `update` replaces the binary, in the folder it is installed in, with the latest release, or says
-that it is already up to date. It runs the installer that came with your version, checksum check
-included, and then restarts a running service. When a run is in progress it asks before it
+that it is already up to date. It checks the release's signature, runs the installer that came
+with your version, checksum check included, and then restarts a running service. When a run is in progress it asks before it
 interrupts it; without an answer it leaves the service alone and prints the restart command.
 Releases before 1.1.0 have no `update`: run the installer again instead.
 
@@ -56,6 +59,7 @@ Releases before 1.1.0 have no `update`: run the installer again instead.
 ```yaml
 version: 1
 interval: 6h
+autoUpdate: true         # before each run, install a newer signed release of the same major version
 review:
   agent: claude            # claude | codex | none
   command: ""              # path to the CLI; empty: look it up on the system path

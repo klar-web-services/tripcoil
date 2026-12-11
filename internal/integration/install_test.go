@@ -67,7 +67,10 @@ func TestInstall(t *testing.T) {
 		t.Cleanup(func() { srv.Close() })
 		return "http://" + l.Addr().String()
 	}
-	good := serve(release(t, bin, "9.8.7", false))
+	goodSite := release(t, bin, "9.8.7", false)
+	good := serve(goodSite)
+	sums, _ := os.ReadFile(filepath.Join(goodSite, "v9.8.7", "checksums.txt"))
+	goodSum := strings.Fields(string(sums))[0]
 	bad := serve(release(t, bin, "9.8.7", true))
 	for _, c := range []struct {
 		name, setup, env, user string
@@ -81,6 +84,9 @@ func TestInstall(t *testing.T) {
 			"Installed tripcoil 9.8.7 to /usr/local/bin/tripcoil\nok tripcoil "},
 		{"update from the same version", `printf '#!/bin/sh\necho old\n' >/usr/local/bin/tripcoil && chmod 755 /usr/local/bin/tripcoil;`, "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_UPDATE_FROM=9.8.7", "root", 0,
 			"tripcoil 9.8.7 is already up to date.\nok old 0:0 755\n"},
+		{"signed checksum", "", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=9.8.7 TRIPCOIL_SHA256=" + goodSum, "root", 0, "Installed tripcoil 9.8.7 to /usr/local/bin/tripcoil\n"},
+		{"another signed checksum", "", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=9.8.7 TRIPCOIL_SHA256=" + strings.Repeat("0", 64), "root", 1,
+			"tripcoil-x86_64-unknown-linux-gnu.tar.gz does not match the signed checksum; nothing was installed"},
 		{"not root", "", "TRIPCOIL_BASE_URL=" + good, "nobody", 1, "tripcoil installer: run it as root"},
 		{"bad checksum", "", "TRIPCOIL_BASE_URL=" + bad, "root", 1, "checksum verification failed for tripcoil-x86_64-unknown-linux-gnu.tar.gz; nothing was installed"},
 		{"missing version", "", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=1.0.0", "root", 1, "tripcoil 1.0.0 not found at " + good + "/v1.0.0"},

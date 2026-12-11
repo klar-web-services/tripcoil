@@ -166,3 +166,15 @@ func TestExposure(t *testing.T) {
 		t.Fatalf("ports: %+v, %v", c.Exposure, err)
 	}
 }
+
+func TestAutoUpdate(t *testing.T) {
+	for data, want := range map[string]bool{"version: 1\n": true, "version: 1\nautoUpdate: false\n": false, "version: 1\nautoUpdate: true\n": true} {
+		c, err := Parse("/etc/tripcoil/tripcoil.yaml", []byte(data), noStat)
+		if err != nil || c.AutoUpdate != want {
+			t.Errorf("%q: AutoUpdate %v, %v; want %v", data, c.AutoUpdate, err, want)
+		}
+	}
+	if !Default().AutoUpdate {
+		t.Error("auto-update is off by default")
+	}
+}

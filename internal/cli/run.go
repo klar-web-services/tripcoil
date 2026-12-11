@@ -87,6 +87,16 @@ func runRun(args []string, stdout, stderr io.Writer, d deps) int {
 		fmt.Fprintln(stderr, "tripcoil run must run as root (try: sudo tripcoil run)")
 		return 2
 	}
+	updated := os.Getenv(updatedEnv) != ""
+	os.Unsetenv(updatedEnv)
+	// The run in the transient scope is started by this process, which already updated.
+	if os.Getenv(scopeEnv) == "" && !updated {
+		if cfg, err := config.Load(d.configPath); err == nil && cfg.AutoUpdate && d.autoUpdate(context.Background(), stderr, stderr) {
+			if err := d.reexec(); err != nil {
+				fmt.Fprintf(stderr, "tripcoil: cannot start the new version, so this run uses %s: %v\n", buildinfo.Version, err)
+			}
+		}
+	}
 	if code, ran, err := d.enterScope(args); ran {
 		return code
 	} else if err != nil {

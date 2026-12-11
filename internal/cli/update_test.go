@@ -2,12 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/klar-web-services/tripcoil/internal/selfupdate"
 )
 
 func TestUpdateCommand(t *testing.T) {
@@ -53,7 +56,7 @@ func TestUpdateRefusals(t *testing.T) {
 }
 
 func TestInstallLatest(t *testing.T) {
-	const replace = `printf 'dir=%s from=%s\n' "$TRIPCOIL_INSTALL_DIR" "$TRIPCOIL_UPDATE_FROM"
+	const replace = `printf 'dir=%s from=%s version=%s sha=%s\n' "$TRIPCOIL_INSTALL_DIR" "$TRIPCOIL_UPDATE_FROM" "$TRIPCOIL_VERSION" "$TRIPCOIL_SHA256"
 printf new > "$TRIPCOIL_INSTALL_DIR/.new" && mv "$TRIPCOIL_INSTALL_DIR/.new" "$TRIPCOIL_INSTALL_DIR/tripcoil"`
 	t.Setenv("TRIPCOIL_INSTALL_DIR", "/elsewhere")
 	for _, c := range []struct {
@@ -61,7 +64,7 @@ printf new > "$TRIPCOIL_INSTALL_DIR/.new" && mv "$TRIPCOIL_INSTALL_DIR/.new" "$T
 		changed            bool
 		err, out, errOut   string
 	}{
-		{"replaced", "tripcoil", replace, true, "", "dir=%s from=1.0.3\n", ""},
+		{"replaced", "tripcoil", replace, true, "", "dir=%s from=1.0.3 version=1.0.4 sha=abc\n", ""},
 		{"up to date", "tripcoil", "echo same", false, "", "same\n", ""},
 		{"installer fails", "tripcoil", "echo broken >&2; exit 1", false, "nothing was updated", "", "broken\n"},
 		{"renamed binary", "tc", replace, false, "is not named tripcoil, so the installer cannot replace it", "", ""},
@@ -73,7 +76,7 @@ printf new > "$TRIPCOIL_INSTALL_DIR/.new" && mv "$TRIPCOIL_INSTALL_DIR/.new" "$T
 				t.Fatal(err)
 			}
 			var out, errb bytes.Buffer
-			changed, err := installLatest([]byte(c.script), exe, "1.0.3", &out, &errb)
+			changed, err := installLatest([]byte(c.script), exe, "1.0.3", selfupdate.Release{Version: "1.0.4", SHA256: "abc"}, &out, &errb)
 			if changed != c.changed || (err == nil) != (c.err == "") || (err != nil && !strings.Contains(err.Error(), c.err)) {
 				t.Fatalf("changed %v, error %v", changed, err)
 			}
@@ -88,5 +91,67 @@ printf new > "$TRIPCOIL_INSTALL_DIR/.new" && mv "$TRIPCOIL_INSTALL_DIR/.new" "$T
 				t.Errorf("binary holds %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestRunUpdatesFirst(t *testing.T) {
+	for _, c := range []struct {
+		name, config, env string
+		check, reexec     bool
+	}{
+		{"updated", "version: 1\n", "", true, true},
+		{"up to date", "version: 1\n", "", true, false},
+		{"turned off", "version: 1\nautoUpdate: false\n", "", false, false},
+		{"the new version", "version: 1\n", updatedEnv, false, false},
+		{"in the scope", "version: 1\n", scopeEnv, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := testDeps(t, sampleInventory(), nil)
+			if err := os.WriteFile(d.configPath, []byte(c.config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if c.env != "" {
+				t.Setenv(c.env, "1")
+			}
+			checked, reexeced := false, false
+			d.autoUpdate = func(context.Context, io.Writer, io.Writer) bool { checked = true; return c.reexec }
+			d.reexec = func() error { reexeced = true; return errors.New("exec failed") }
+			var out, errb bytes.Buffer
+			if code := dispatch([]string{"run", "--no-review"}, &out, &errb, d); code != 0 {
+				t.Fatalf("exit %d, stderr %q", code, errb.String())
+			}
+			if checked != c.check || reexeced != c.reexec {
+				t.Fatalf("checked %v, reexec %v", checked, reexeced)
+			}
+			if c.reexec && !strings.Contains(errb.String(), "cannot start the new version, so this run uses") {
+				t.Errorf("stderr %q", errb.String())
+			}
+			if os.Getenv(updatedEnv) != "" {
+				t.Errorf("%s stays set for what the run starts", updatedEnv)
+			}
+		})
+	}
+}
+
+func TestDaemonUpdatesBeforeEachRun(t *testing.T) {
+	d, runs := daemonDeps(t, 3)
+	if err := os.WriteFile(d.configPath, []byte("version: 1\ninterval: 2h\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(updatedEnv, "1")
+	var checks []int
+	d.autoUpdate = func(context.Context, io.Writer, io.Writer) bool {
+		checks = append(checks, len(*runs))
+		return len(*runs) == 2
+	}
+	reexecs := 0
+	d.reexec = func() error { reexecs++; return errors.New("exec failed") }
+	var out, errb bytes.Buffer
+	if code := dispatch([]string{"daemon"}, &out, &errb, d); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	// The first run is the new version's, just started after an update: it does not look again.
+	if len(*runs) != 3 || len(checks) != 2 || checks[0] != 1 || checks[1] != 2 || reexecs != 1 {
+		t.Fatalf("runs %d, checks before runs %v, reexecs %d", len(*runs), checks, reexecs)
 	}
 }

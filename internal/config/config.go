@@ -24,13 +24,14 @@ const DefaultPath = "/etc/tripcoil/tripcoil.yaml"
 const docsURL = "https://github.com/klar-web-services/tripcoil#configuration"
 
 type Config struct {
-	Version   WholeNumber `yaml:"version"`
-	Interval  Duration    `yaml:"interval"`
-	Review    Review      `yaml:"review"`
-	Audit     Audit       `yaml:"audit"`
-	Retention Retention   `yaml:"retention"`
-	Zosia     Zosia       `yaml:"zosia"`
-	Exposure  Exposure    `yaml:"exposure"`
+	Version    WholeNumber `yaml:"version"`
+	Interval   Duration    `yaml:"interval"`
+	AutoUpdate bool        `yaml:"autoUpdate"`
+	Review     Review      `yaml:"review"`
+	Audit      Audit       `yaml:"audit"`
+	Retention  Retention   `yaml:"retention"`
+	Zosia      Zosia       `yaml:"zosia"`
+	Exposure   Exposure    `yaml:"exposure"`
 
 	Path    string `yaml:"-"`
 	Missing bool   `yaml:"-"`
@@ -96,8 +97,9 @@ type Zosia struct {
 
 func Default() Config {
 	return Config{
-		Version:  1,
-		Interval: Duration(6 * time.Hour),
+		Version:    1,
+		Interval:   Duration(6 * time.Hour),
+		AutoUpdate: true,
 		Review: Review{
 			Agent:     "claude",
 			Timeout:   Duration(60 * time.Minute),

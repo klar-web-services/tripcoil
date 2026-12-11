@@ -141,6 +141,26 @@ jobs:
           path: dist
       - name: Verify the candidate
         run: (cd dist && sha256sum -c checksums.txt)
+      # Tripcoil installs an update only with this signature: of "tripcoil v<version>" and the
+      # archive lines. Its own line is appended, because tools.klar.ws wants every file listed.
+      - name: Sign
+        env:
+          SIGNING_KEY: ${{ secrets.TRIPCOIL_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The repository secret TRIPCOIL_SIGNING_KEY is missing. Nothing was published."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/signing-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
+          if [ "$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64 -w0)" != "$(tr -d '[:space:]' < internal/selfupdate/release.pub)" ]; then
+            echo "::error::TRIPCOIL_SIGNING_KEY does not match internal/selfupdate/release.pub. Nothing was published."
+            exit 1
+          fi
+          { printf 'tripcoil v%s\n' "$VERSION"; cat dist/checksums.txt; } > "$RUNNER_TEMP/signed"
+          openssl pkeyutl -sign -inkey "$key" -rawin -in "$RUNNER_TEMP/signed" | base64 -w0 > dist/checksums.txt.sig
+          (cd dist && sha256sum -- checksums.txt.sig >> checksums.txt && cat checksums.txt)
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -169,7 +189,7 @@ jobs:
             fi
             echo "The GitHub release $tag already holds these files."
           else
-            gh release create "$tag" dist/*.tar.gz dist/checksums.txt \
+            gh release create "$tag" dist/*.tar.gz dist/checksums.txt dist/checksums.txt.sig \
               --verify-tag --title "Tripcoil $tag" --generate-notes "${pre[@]}"
           fi
       - name: Stage the install script and landing page
@@ -182,6 +202,7 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/checksums.txt
+            dist/checksums.txt.sig
           scripts: site
           bucket: ${{ secrets.TOOLS_S3_BUCKET }}
           access-key-id: ${{ secrets.TOOLS_S3_ACCESS_KEY }}

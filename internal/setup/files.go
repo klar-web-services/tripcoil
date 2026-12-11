@@ -113,6 +113,7 @@ const EnvFilePath = "/etc/tripcoil/agent.env"
 const defaultConfig = `# Tripcoil's configuration. After a change: run tripcoil doctor as root, then restart or reload the service.
 version: 1
 interval: 6h
+autoUpdate: true         # before each run, install a newer signed release of the same major version
 review:
   agent: %s            # claude | codex | none
   command: ""              # path to the CLI; empty: look it up on the system path

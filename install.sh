@@ -59,6 +59,8 @@ main() {
 	command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required"
 	actual=$(sha256sum <"$tmp/$asset" | awk '{print $1}')
 	[ "$actual" = "$expected" ] || fail "checksum verification failed for $asset; nothing was installed"
+	# tripcoil update and the automatic update pass the checksum whose signature they verified.
+	[ -z "${TRIPCOIL_SHA256:-}" ] || [ "$actual" = "$TRIPCOIL_SHA256" ] || fail "$asset does not match the signed checksum; nothing was installed"
 
 	mkdir "$tmp/x"
 	tar -xzf - -C "$tmp/x" <"$tmp/$asset" || fail "could not unpack $asset"
