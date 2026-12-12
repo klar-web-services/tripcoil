@@ -17,9 +17,36 @@ As root, on Linux (amd64 or arm64):
 curl -fsSL https://tools.klar.ws/tripcoil/install.sh | sudo sh
 ```
 
-The installer puts the binary into `/usr/local/bin` and verifies its checksum. Environment
+The installer puts the binary into `/usr/local/bin`. It checks the release's Ed25519 signature
+with the key it holds (this needs `openssl`), then the download's checksum. Environment
 variables: `TRIPCOIL_VERSION` (pin a version), `TRIPCOIL_INSTALL_DIR` (default `/usr/local/bin`),
 `TRIPCOIL_BASE_URL`. Releases are also on GitHub.
+
+To not trust tools.klar.ws with the installer, take it from this repository at a release tag. It
+still downloads the release from tools.klar.ws, but refuses one that its key did not sign:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/klar-web-services/tripcoil/v2.6.0/install.sh | sudo TRIPCOIL_VERSION=2.6.0 sh
+```
+
+### Build it yourself
+
+Releases are reproducible: building a release tag gives exactly that release's binary. With Go
+(`build.sh` gets the version that `go.mod` names):
+
+```sh
+git clone https://github.com/klar-web-services/tripcoil.git && cd tripcoil
+git checkout v2.6.0
+./build.sh
+sudo install -m 755 -o root -g root tripcoil /usr/local/bin/tripcoil
+```
+
+To check a release instead of installing your build, compare the SHA-256 that `build.sh` prints
+with the release's binary (on arm64, `aarch64` in place of `x86_64` and `GOARCH=arm64 ./build.sh`):
+
+```sh
+curl -fsSL https://tools.klar.ws/tripcoil/v2.6.0/tripcoil-x86_64-unknown-linux-gnu.tar.gz | tar -xzO | sha256sum
+```
 
 ## Use
 
@@ -43,23 +70,28 @@ Claude Code reviews run on your Claude subscription (Pro or Max), not API billin
 The review runs the CLI as the unprivileged user `tripcoil-agent` in an OS-enforced sandbox; on
 systemd it needs systemd 247 or later.
 
-Before each run, Tripcoil installs a newer release of the same major version and runs as that;
-`autoUpdate: false` in the configuration turns this off. A new major version needs `update`.
+Tripcoil does not update itself unless you turn that on; `setup` asks. With `autoUpdate: true`,
+it installs a newer signed release of the same major version before each run, as root, so whoever
+can sign a Tripcoil release can then run code as root on the machine. Without it, `tripcoil
+status` and each run's summary say when a newer release is out. A new major version always needs
+`update`.
 
 `update` replaces the binary, in the folder it is installed in, with the latest release, or says
 that it is already up to date. It checks the release's signature, runs the installer that came
-with your version, checksum check included, and then restarts a running service. When a run is in progress it asks before it
+with your version, checksum check included, and then restarts a running service. It never
+installs a release older than the running one. When a run is in progress it asks before it
 interrupts it; without an answer it leaves the service alone and prints the restart command.
 Releases before 1.1.0 have no `update`: run the installer again instead.
 
 ## Configuration
 
-`/etc/tripcoil/tripcoil.yaml`, which `setup` writes with the defaults:
+`/etc/tripcoil/tripcoil.yaml` with the defaults. `setup` writes all of it except `newImages` and
+the `zosia` part, whose defaults apply without them:
 
 ```yaml
 version: 1
 interval: 6h
-autoUpdate: true         # before each run, install a newer signed release of the same major version
+autoUpdate: false        # true: before each run, install a newer signed release of the same major version, as root
 review:
   agent: claude            # claude | codex | none
   command: ""              # path to the CLI; empty: look it up on the system path
@@ -73,6 +105,7 @@ review:
   allowAddresses: []       # private or local addresses the agent may reach (proxy, model gateway)
 audit:
   maxDatabaseAgeHours: 48
+  newImages: true          # when an image's tag now points to a newer image, download and scan that one too
 retention:
   keepRuns: 30             # the last reviewed run is always kept as well
 zosia:
@@ -89,7 +122,9 @@ service (`sudo systemctl reload tripcoil`, or `sudo rc-service tripcoil reload`)
 
 [Zosia](https://zosiasec.com) is a dashboard for every machine Tripcoil watches and every repository Shearbolt gates. Tripcoil works the same without it.
 
-When `/etc/tripcoil/zosia.secret` exists, Tripcoil sends each finished run's report (what `tripcoil report --json` prints, without the advisory texts) to Zosia after the run. It is encrypted to Zosia's public key and bound to your secret, so only Zosia can read it and only into your account. Sending never changes a run's result; `tripcoil status` shows the last send.
+When `/etc/tripcoil/zosia.secret` exists, Tripcoil sends each finished run's report (what `tripcoil report --json` prints, without the advisory texts) to Zosia after the run. It is encrypted to Zosia's public key and bound to your secret, so only Zosia can read it and only into your account. Sending never changes a run's result; `tripcoil status` shows the last send. Before a run,
+Tripcoil reads which alerts you marked as waiting in Zosia, and the report's verdict counts them
+as waiting.
 
 `sudo tripcoil zosia connect` connects the machine: it shows a code, you approve it in your browser at https://zosiasec.com/app/connect, and Tripcoil stores the secret it receives. `sudo tripcoil setup` offers the same. On a host set up by a script, make a secret at https://zosiasec.com/app/secrets and write it yourself:
 

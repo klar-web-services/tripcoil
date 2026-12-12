@@ -86,6 +86,38 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # A second runner rebuilds the tag from a full clone with build.sh, the build the README tells
+  # users to run, and the release goes out only when both give the same bytes.
+  reproduce:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+      - name: build.sh gives the release's bytes
+        run: |
+          for arch in x86_64:amd64 aarch64:arm64; do
+            target=${arch%%:*}-unknown-linux-gnu
+            GOARCH=${arch##*:} ./build.sh
+            mine=$(sha256sum tripcoil | cut -d' ' -f1)
+            mkdir -p "$RUNNER_TEMP/x/$target"
+            tar -xzf "$RUNNER_TEMP/candidate/tripcoil-$target.tar.gz" -C "$RUNNER_TEMP/x/$target"
+            theirs=$(find "$RUNNER_TEMP/x/$target" -type f -name tripcoil -exec sha256sum {} \; | cut -d' ' -f1)
+            echo "$target: build.sh $mine, release $theirs"
+            [ "$mine" = "$theirs" ] || { echo "::error::build.sh does not reproduce the $target release binary"; exit 1; }
+          done
+
   ci:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -109,7 +141,7 @@ jobs:
           done
 
   publish:
-    needs: [build, ci]
+    needs: [build, reproduce, ci]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
