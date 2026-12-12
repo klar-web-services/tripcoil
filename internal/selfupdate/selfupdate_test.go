@@ -146,3 +146,14 @@ func TestClient(t *testing.T) {
 		t.Fatalf("an unsigned release: %v", err)
 	}
 }
+
+func TestInstallerHoldsTheReleaseKey(t *testing.T) {
+	data, err := os.ReadFile("../../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	der := append([]byte{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00}, PublicKey()...)
+	if !strings.Contains(string(data), "\n"+base64.StdEncoding.EncodeToString(der)+"\n") {
+		t.Fatal("install.sh does not hold release.pub as its release key")
+	}
+}

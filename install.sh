@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 
+# The release key (internal/selfupdate/release.pub): every release's checksums.txt is signed with it.
+release_key='-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEANLIpGynoVKl09UEwKwort/9JMQow9c6xF+Cr86EbNOo=
+-----END PUBLIC KEY-----'
+
 say() { printf '%s\n' "$*"; }
 fail() { printf 'tripcoil installer: %s\n' "$*" >&2; exit 1; }
 
@@ -51,6 +56,8 @@ main() {
 	asset="tripcoil-$arch-unknown-linux-gnu.tar.gz"
 	url="$base/v$version"
 	fetch "$url/checksums.txt" "$tmp/checksums.txt" || fail "tripcoil $version not found at $url"
+	# tripcoil update and the automatic update verified this signature already and pass TRIPCOIL_SHA256.
+	[ -n "${TRIPCOIL_SHA256:-}" ] || verify_signature
 	expected=$(awk -v a="$asset" '$2 == a || $2 == "*" a { print $1; exit }' "$tmp/checksums.txt")
 	[ -n "$expected" ] || fail "no build of tripcoil $version for $arch Linux"
 	fetch "$url/$asset" "$tmp/$asset" || fail "download of $asset failed"
@@ -85,6 +92,25 @@ main() {
 		say "Restart the service to use it: ${sudo}rc-service tripcoil restart"
 	else
 		say "Next: ${sudo}tripcoil setup"
+	fi
+}
+
+# verify_signature checks checksums.txt against checksums.txt.sig: an Ed25519 signature of
+# "tripcoil v<version>" and the checksum lines, so a release cannot be served under another version.
+verify_signature() {
+	command -v openssl >/dev/null 2>&1 ||
+		fail "openssl is required to check the release's signature; install it (apt install openssl, dnf install openssl or apk add openssl) and run the installer again"
+	fetch "$url/checksums.txt.sig" "$tmp/sig" || fail "tripcoil $version is not signed: $url/checksums.txt.sig is missing; nothing was installed"
+	{
+		printf 'tripcoil v%s\n' "$version"
+		awk '!(NF == 2 && ($2 == "checksums.txt.sig" || $2 == "*checksums.txt.sig"))' "$tmp/checksums.txt"
+	} >"$tmp/signed"
+	printf '%s\n' "$release_key" >"$tmp/key.pem"
+	tr -d ' \r\n' <"$tmp/sig" | openssl base64 -d -A >"$tmp/sig.bin" 2>/dev/null || fail "the signature of tripcoil $version is not valid; nothing was installed"
+	if ! openssl pkeyutl -verify -pubin -inkey "$tmp/key.pem" -rawin -in "$tmp/signed" -sigfile "$tmp/sig.bin" >/dev/null 2>&1; then
+		openssl pkeyutl -help 2>&1 | grep -q -- -rawin ||
+			fail "$(openssl version) cannot check Ed25519 signatures; OpenSSL 1.1.1 or later is required"
+		fail "the signature of tripcoil $version is not valid; nothing was installed"
 	fi
 }
 

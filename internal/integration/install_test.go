@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -61,15 +62,30 @@ func release(t *testing.T, bin, version string, bad bool) string {
 	return site
 }
 
+// testInstaller is install.sh with the test key in place of the release key.
+func testInstaller(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("../../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(testPublicKey())
+	der := append([]byte{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00}, raw...)
+	re := regexp.MustCompile(`(?m)^MCowBQYDK2VwAyEA[A-Za-z0-9+/=]+$`)
+	if !re.Match(data) {
+		t.Fatal("install.sh holds no Ed25519 release key")
+	}
+	path := filepath.Join(t.TempDir(), "install.sh")
+	os.WriteFile(path, re.ReplaceAll(data, []byte(base64.StdEncoding.EncodeToString(der))), 0o644)
+	return path
+}
+
 func TestInstall(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker is not installed")
 	}
 	bin := buildBinary(t)
-	script, err := filepath.Abs("../../install.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := testInstaller(t)
 	serve := func(site string) string {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -85,24 +101,36 @@ func TestInstall(t *testing.T) {
 	sums, _ := os.ReadFile(filepath.Join(goodSite, "v9.8.7", "checksums.txt"))
 	goodSum := strings.Fields(string(sums))[0]
 	bad := serve(release(t, bin, "9.8.7", true))
+	forgedSite := release(t, bin, "9.8.7", false)
+	forgedSums := filepath.Join(forgedSite, "v9.8.7", "checksums.txt")
+	data, _ := os.ReadFile(forgedSums)
+	os.WriteFile(forgedSums, append([]byte(strings.Repeat("0", 64)+"  tripcoil-aarch64-unknown-linux-gnu.tar.gz\n"), data...), 0o644)
+	forged := serve(forgedSite)
+	unsignedSite := release(t, bin, "9.8.7", false)
+	os.Remove(filepath.Join(unsignedSite, "v9.8.7", "checksums.txt.sig"))
+	unsigned := serve(unsignedSite)
+	const openssl = "apk add -q openssl >/dev/null;"
 	for _, c := range []struct {
 		name, setup, env, user string
 		code                   int
 		out                    string
 	}{
-		{"wget", "", "TRIPCOIL_BASE_URL=" + good, "root", 0, "Installed tripcoil 9.8.7 to /usr/local/bin/tripcoil\nNext: tripcoil setup\nok tripcoil "},
-		{"curl", "apk add -q curl >/dev/null && mkdir -p /etc/init.d && touch /etc/init.d/tripcoil;", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=v9.8.7", "root", 0,
+		{"wget", openssl, "TRIPCOIL_BASE_URL=" + good, "root", 0, "Installed tripcoil 9.8.7 to /usr/local/bin/tripcoil\nNext: tripcoil setup\nok tripcoil "},
+		{"curl", openssl + "apk add -q curl >/dev/null && mkdir -p /etc/init.d && touch /etc/init.d/tripcoil;", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=v9.8.7", "root", 0,
 			"Installed tripcoil 9.8.7 to /usr/local/bin/tripcoil\nRestart the service to use it: rc-service tripcoil restart\nok"},
-		{"update from another version", "mkdir -p /etc/init.d && touch /etc/init.d/tripcoil;", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_UPDATE_FROM=1.0.0", "root", 0,
+		{"update from another version", openssl + "mkdir -p /etc/init.d && touch /etc/init.d/tripcoil;", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_UPDATE_FROM=1.0.0", "root", 0,
 			"Installed tripcoil 9.8.7 to /usr/local/bin/tripcoil\nok tripcoil "},
-		{"update from the same version", `printf '#!/bin/sh\necho old\n' >/usr/local/bin/tripcoil && chmod 755 /usr/local/bin/tripcoil;`, "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_UPDATE_FROM=9.8.7", "root", 0,
+		{"update from the same version", openssl + `printf '#!/bin/sh\necho old\n' >/usr/local/bin/tripcoil && chmod 755 /usr/local/bin/tripcoil;`, "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_UPDATE_FROM=9.8.7", "root", 0,
 			"tripcoil 9.8.7 is already up to date.\nok old 0:0 755\n"},
 		{"signed checksum", "", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=9.8.7 TRIPCOIL_SHA256=" + goodSum, "root", 0, "Installed tripcoil 9.8.7 to /usr/local/bin/tripcoil\n"},
 		{"another signed checksum", "", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=9.8.7 TRIPCOIL_SHA256=" + strings.Repeat("0", 64), "root", 1,
 			"tripcoil-x86_64-unknown-linux-gnu.tar.gz does not match the signed checksum; nothing was installed"},
 		{"not root", "", "TRIPCOIL_BASE_URL=" + good, "nobody", 1, "tripcoil installer: run it as root"},
-		{"bad checksum", "", "TRIPCOIL_BASE_URL=" + bad, "root", 1, "checksum verification failed for tripcoil-x86_64-unknown-linux-gnu.tar.gz; nothing was installed"},
-		{"missing version", "", "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=1.0.0", "root", 1, "tripcoil 1.0.0 not found at " + good + "/v1.0.0"},
+		{"bad checksum", openssl, "TRIPCOIL_BASE_URL=" + bad, "root", 1, "checksum verification failed for tripcoil-x86_64-unknown-linux-gnu.tar.gz; nothing was installed"},
+		{"forged checksums", openssl, "TRIPCOIL_BASE_URL=" + forged, "root", 1, "the signature of tripcoil 9.8.7 is not valid; nothing was installed"},
+		{"unsigned", openssl, "TRIPCOIL_BASE_URL=" + unsigned, "root", 1, "tripcoil 9.8.7 is not signed: " + unsigned + "/v9.8.7/checksums.txt.sig is missing; nothing was installed"},
+		{"no openssl", "", "TRIPCOIL_BASE_URL=" + good, "root", 1, "openssl is required to check the release's signature"},
+		{"missing version", openssl, "TRIPCOIL_BASE_URL=" + good + " TRIPCOIL_VERSION=1.0.0", "root", 1, "tripcoil 1.0.0 not found at " + good + "/v1.0.0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			check := `test -e /usr/local/bin/tripcoil && echo "ok $(/usr/local/bin/tripcoil version | head -1) $(stat -c '%u:%g %a' /usr/local/bin/tripcoil)"`
