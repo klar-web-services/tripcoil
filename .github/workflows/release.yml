@@ -3,10 +3,10 @@ name: release
 # secrets, contents: write) runs no candidate binary and no repository script: it only copies
 # files and runs gh and the tools.klar.ws publish action.
 #
-# Blocked before publishing (ci or build failed): never retry the same version, and never
-# start a fresh run for its tag (a rebuild gives different bytes, which both hosts refuse). Delete
-# the tag (`git push origin :refs/tags/vX.Y.Z`), then either commit the fix and cut the next patch
-# release, or commit VERSION back to the last published version (`dev` if nothing was published).
+# Blocked before publishing (ci, build, reproduce or sign failed): never retry the same version.
+# v* tags can be neither moved nor deleted (ruleset), so the tag stays unpublished: commit the fix
+# and cut the next patch release. Only admins create v* tags, and the sign job, the only one with
+# the signing key, waits for the owner's approval in the environment `release`.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
@@ -26,7 +26,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -40,7 +40,7 @@ jobs:
             1) echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main. Release tags must point at a commit on main."; exit 1 ;;
             *) echo "::error::could not check whether $GITHUB_REF_NAME is on main"; exit 1 ;;
           esac
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Version
@@ -80,7 +80,7 @@ jobs:
           done
           (cd dist && sha256sum -- *.tar.gz > checksums.txt && cat checksums.txt)
           test "$(build/x86_64-unknown-linux-gnu/tripcoil version | head -n1)" = "tripcoil $VERSION"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate
           path: dist/
@@ -93,19 +93,23 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      x86_64: ${{ steps.reproduce.outputs.x86_64 }}
+      aarch64: ${{ steps.reproduce.outputs.aarch64 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate
           path: ${{ runner.temp }}/candidate
       - name: build.sh gives the release's bytes
+        id: reproduce
         run: |
           for arch in x86_64:amd64 aarch64:arm64; do
             target=${arch%%:*}-unknown-linux-gnu
@@ -116,6 +120,7 @@ jobs:
             theirs=$(find "$RUNNER_TEMP/x/$target" -type f -name tripcoil -exec sha256sum {} \; | cut -d' ' -f1)
             echo "$target: build.sh $mine, release $theirs"
             [ "$mine" = "$theirs" ] || { echo "::error::build.sh does not reproduce the $target release binary"; exit 1; }
+            echo "${arch%%:*}=$mine" >> "$GITHUB_OUTPUT"
           done
 
   ci:
@@ -140,8 +145,68 @@ jobs:
             sleep 30
           done
 
-  publish:
+  # The only job with the signing key, an environment secret of `release`, which waits for the
+  # owner's approval and takes only v* tags. It runs GitHub's own actions only and signs only
+  # archives that hold nothing but the binary the reproduce job rebuilt.
+  sign:
     needs: [build, reproduce, ci]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      X86_64: ${{ needs.reproduce.outputs.x86_64 }}
+      AARCH64: ${{ needs.reproduce.outputs.aarch64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: dist
+      - name: The archives hold the reproduced binaries
+        run: |
+          (cd dist && sha256sum -c checksums.txt)
+          [ "$(find dist -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')" = "checksums.txt tripcoil-aarch64-unknown-linux-gnu.tar.gz tripcoil-x86_64-unknown-linux-gnu.tar.gz " ] &&
+            [ "$(wc -l < dist/checksums.txt)" = 2 ] || { echo "::error::The candidate holds other files than the two archives and their checksums."; exit 1; }
+          for t in "x86_64:$X86_64" "aarch64:$AARCH64"; do
+            a="dist/tripcoil-${t%%:*}-unknown-linux-gnu.tar.gz"
+            [ "$(tar -tzf "$a")" = tripcoil ] || { echo "::error::$a holds more than the binary."; exit 1; }
+            got=$(tar -xzOf "$a" tripcoil | sha256sum | cut -d' ' -f1)
+            [ -n "${t##*:}" ] && [ "$got" = "${t##*:}" ] || { echo "::error::$a's binary ($got) is not the one the reproduce job rebuilt (${t##*:})."; exit 1; }
+          done
+      # Tripcoil installs an update only with this signature: of "tripcoil v<version>" and the
+      # archive lines. Its own line is appended, because tools.klar.ws wants every file listed.
+      - name: Sign
+        env:
+          SIGNING_KEY: ${{ secrets.TRIPCOIL_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The secret TRIPCOIL_SIGNING_KEY of the environment release is missing. Nothing was published."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/signing-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
+          if [ "$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64 -w0)" != "$(tr -d '[:space:]' < internal/selfupdate/release.pub)" ]; then
+            echo "::error::TRIPCOIL_SIGNING_KEY does not match internal/selfupdate/release.pub. Nothing was published."
+            exit 1
+          fi
+          { printf 'tripcoil v%s\n' "$VERSION"; cat dist/checksums.txt; } > "$RUNNER_TEMP/signed"
+          openssl pkeyutl -sign -inkey "$key" -rawin -in "$RUNNER_TEMP/signed" | base64 -w0 > dist/checksums.txt.sig
+          (cd dist && sha256sum -- checksums.txt.sig >> checksums.txt && cat checksums.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: |
+            dist/checksums.txt
+            dist/checksums.txt.sig
+          if-no-files-found: error
+
+  publish:
+    needs: [build, sign]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -164,35 +229,21 @@ jobs:
             echo "::error::Repository secrets missing: $missing. Add them under Settings → Secrets and variables → Actions. Nothing was published. Re-run this job after adding them."
             exit 1
           fi
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate
           path: dist
-      - name: Verify the candidate
-        run: (cd dist && sha256sum -c checksums.txt)
-      # Tripcoil installs an update only with this signature: of "tripcoil v<version>" and the
-      # archive lines. Its own line is appended, because tools.klar.ws wants every file listed.
-      - name: Sign
-        env:
-          SIGNING_KEY: ${{ secrets.TRIPCOIL_SIGNING_KEY }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: ${{ runner.temp }}/signed
+      - name: Take the signed checksums
         run: |
-          if [ -z "$SIGNING_KEY" ]; then
-            echo "::error::The repository secret TRIPCOIL_SIGNING_KEY is missing. Nothing was published."
-            exit 1
-          fi
-          key="$RUNNER_TEMP/signing-key.pem"
-          trap 'rm -f "$key"' EXIT
-          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
-          if [ "$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64 -w0)" != "$(tr -d '[:space:]' < internal/selfupdate/release.pub)" ]; then
-            echo "::error::TRIPCOIL_SIGNING_KEY does not match internal/selfupdate/release.pub. Nothing was published."
-            exit 1
-          fi
-          { printf 'tripcoil v%s\n' "$VERSION"; cat dist/checksums.txt; } > "$RUNNER_TEMP/signed"
-          openssl pkeyutl -sign -inkey "$key" -rawin -in "$RUNNER_TEMP/signed" | base64 -w0 > dist/checksums.txt.sig
-          (cd dist && sha256sum -- checksums.txt.sig >> checksums.txt && cat checksums.txt)
+          cp "$RUNNER_TEMP/signed/checksums.txt" "$RUNNER_TEMP/signed/checksums.txt.sig" dist/
+          (cd dist && sha256sum -c checksums.txt && cat checksums.txt)
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
