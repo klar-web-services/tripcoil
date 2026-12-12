@@ -196,7 +196,7 @@ func TestSetupRestartsAChangedService(t *testing.T) {
 
 func TestSetupOpenRC(t *testing.T) {
 	f := newFake(t, OpenRC)
-	f.In = strings.NewReader("maybe\n\nyes\n")
+	f.In = strings.NewReader("maybe\n\n\nyes\n")
 	if _, _, err := f.Setup(Options{}); err != nil {
 		t.Fatal(err)
 	}
@@ -224,9 +224,50 @@ func TestSetupOpenRC(t *testing.T) {
 	}
 }
 
+func TestSetupAsksAboutAutoUpdate(t *testing.T) {
+	for _, c := range []struct {
+		name, input string
+		opts        Options
+		want        string
+	}{
+		{"yes", "yes\n", Options{Agent: "none"}, "autoUpdate: true "},
+		{"the default", "\n", Options{Agent: "none"}, "autoUpdate: false "},
+		{"no answer", "", Options{Agent: "none"}, "autoUpdate: false "},
+		{"--yes", "", Options{Agent: "none", Yes: true}, "autoUpdate: false "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t, Systemd)
+			f.In = strings.NewReader(c.input)
+			if _, _, err := f.Setup(c.opts); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(f.read(t, config.DefaultPath), c.want) {
+				t.Fatalf("config:\n%s", f.read(t, config.DefaultPath))
+			}
+			asked := strings.Contains(f.out.String(), "Whoever can sign a Tripcoil release could then run code as root on this machine.")
+			if asked == c.opts.Yes {
+				t.Fatalf("asked %v, output:\n%s", asked, f.out.String())
+			}
+			off := strings.Contains(f.out.String(), "Automatic updates are off. Update regularly with tripcoil update")
+			if off != (c.name != "yes") {
+				t.Fatalf("output:\n%s", f.out.String())
+			}
+		})
+	}
+	f := newFake(t, Systemd)
+	if _, _, err := f.Setup(Options{Agent: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	f.In = strings.NewReader("yes\n")
+	if _, _, err := f.Setup(Options{Agent: "none"}); err != nil || strings.Contains(f.out.String(), "Install newer Tripcoil releases") {
+		t.Fatalf("an existing configuration is kept without asking: %v\n%s", err, f.out.String())
+	}
+}
+
 func TestSetupOpenRCWithoutBubblewrap(t *testing.T) {
 	f := newFake(t, OpenRC)
-	f.In = strings.NewReader("no\n")
+	f.In = strings.NewReader("\nno\n")
 	_, _, err := f.Setup(Options{Agent: "claude"})
 	if err == nil || !strings.Contains(err.Error(), "reviews cannot run without it") {
 		t.Fatalf("got %v", err)
@@ -291,7 +332,7 @@ func TestSetupWarnsAboutOldSystemd(t *testing.T) {
 
 func TestDefaultConfigIsValid(t *testing.T) {
 	for _, a := range []string{"claude", "codex", "none"} {
-		c, err := config.Parse("x", []byte(DefaultConfig(a)), anyEnvFile)
+		c, err := config.Parse("x", []byte(DefaultConfig(a, false)), anyEnvFile)
 		if err != nil || c.Review.Agent != a {
 			t.Fatalf("%s: %+v %v", a, c, err)
 		}

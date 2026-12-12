@@ -67,6 +67,7 @@ type deps struct {
 	uninstall     func(o setup.UninstallOptions, stdout io.Writer) error
 	update        func(stdout, stderr io.Writer) error
 	autoUpdate    func(ctx context.Context, stdout, stderr io.Writer) bool
+	latest        func(ctx context.Context) (string, error)
 	reexec        func() error
 	hangups       func() <-chan struct{}
 	after         func(time.Duration) <-chan time.Time
@@ -104,6 +105,7 @@ func defaultDeps() deps {
 		uninstall:   uninstallHost,
 		update:      updateHost,
 		autoUpdate:  autoUpdateHost,
+		latest:      latestHost,
 		reexec:      reexec,
 		hangups:     hangups,
 		after:       time.After,

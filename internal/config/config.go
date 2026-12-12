@@ -99,7 +99,7 @@ func Default() Config {
 	return Config{
 		Version:    1,
 		Interval:   Duration(6 * time.Hour),
-		AutoUpdate: true,
+		AutoUpdate: false,
 		Review: Review{
 			Agent:     "claude",
 			Timeout:   Duration(60 * time.Minute),

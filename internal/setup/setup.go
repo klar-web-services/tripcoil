@@ -304,6 +304,7 @@ func (h Host) config(o Options) (config.Config, bool, bool, error) {
 			name = a
 		}
 	}
+	autoUpdate := h.askAutoUpdate(o.Yes)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return config.Config{}, false, false, err
 	}
@@ -315,11 +316,35 @@ func (h Host) config(o Options) (config.Config, bool, bool, error) {
 	} else if !errors.Is(err, fs.ErrExist) {
 		return config.Config{}, false, false, err
 	}
-	if err := os.WriteFile(path, []byte(DefaultConfig(name)), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(DefaultConfig(name, autoUpdate)), 0o644); err != nil {
 		return config.Config{}, false, false, err
 	}
 	c, err := h.loadConfig()
 	return c, true, created, err
+}
+
+// askAutoUpdate asks whether newer releases install themselves. Without an answer, or with --yes, they don't.
+func (h Host) askAutoUpdate(yes bool) bool {
+	if yes {
+		return h.updateByHand()
+	}
+	a, err := h.ask(`Install newer Tripcoil releases automatically?
+  Before each run, Tripcoil would install a newer signed release of the same major version, as root.
+  Whoever can sign a Tripcoil release could then run code as root on this machine.
+  Without it, tripcoil status and each run's summary say when a newer release is out.
+yes or no`, "no", "yes", "no")
+	if err != nil {
+		fmt.Fprintln(h.Out)
+	}
+	if a == "yes" {
+		return true
+	}
+	return h.updateByHand()
+}
+
+func (h Host) updateByHand() bool {
+	fmt.Fprintf(h.Out, "· Automatic updates are off. Update regularly with %stripcoil update: releases also carry fixes for Tripcoil itself and its scanner.\n", h.Sudo)
+	return false
 }
 
 func (h Host) loadConfig() (config.Config, error) {

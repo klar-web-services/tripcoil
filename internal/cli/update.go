@@ -68,8 +68,8 @@ func updateHost(stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if latest == buildinfo.Version {
-		fmt.Fprintf(stdout, "tripcoil %s is already up to date.\n", latest)
+	if msg := updateSkip(buildinfo.Version, latest); msg != "" {
+		fmt.Fprintln(stdout, msg)
 		return nil
 	}
 	rel, err := c.Signed(ctx, latest, selfupdate.Asset())
@@ -115,6 +115,36 @@ func autoUpdateHost(ctx context.Context, stdout, stderr io.Writer) bool {
 		return warn(err)
 	}
 	return changed
+}
+
+// updateSkip says why update leaves the binary alone: it is the latest release, or newer, so
+// a latest pointing back at an older release cannot downgrade it. A development build is replaced.
+func updateSkip(current, latest string) string {
+	if latest == current {
+		return fmt.Sprintf("tripcoil %s is already up to date.", latest)
+	}
+	if d, _ := selfupdate.Decide(current, latest); d == selfupdate.Current && selfupdate.IsRelease(current) {
+		return fmt.Sprintf("tripcoil %s is newer than the latest release, %s, so nothing changed.", current, latest)
+	}
+	return ""
+}
+
+// latestHost reads the latest release's version, which a run records so status can say an update is out.
+func latestHost(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return releaseClient().Latest(ctx)
+}
+
+// updateNote says that a newer release is out, or nothing.
+func updateNote(current, latest, sudo string) string {
+	switch d, _ := selfupdate.Decide(current, latest); d {
+	case selfupdate.Update:
+		return fmt.Sprintf("tripcoil %s is out (this is %s): %stripcoil update", latest, current, sudo)
+	case selfupdate.NewMajor:
+		return fmt.Sprintf("tripcoil %s, a new major version, is out (this is %s): %stripcoil update", latest, current, sudo)
+	}
+	return ""
 }
 
 // reexec replaces this process with the binary now installed, with the same arguments.

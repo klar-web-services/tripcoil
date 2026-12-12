@@ -20,7 +20,7 @@ const zosiaPrompt = "Zosia secret from https://zosiasec.com/app/secrets (input h
 
 func zosiaHost(t *testing.T, input string) (*fakeHost, *[]string) {
 	f := newFake(t, Systemd)
-	f.In = strings.NewReader(input)
+	f.In = strings.NewReader("\n" + input)
 	f.Terminal = func() bool { return true }
 	f.Sudo = "sudo "
 	var pinged []string

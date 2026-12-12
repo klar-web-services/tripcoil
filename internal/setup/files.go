@@ -113,7 +113,7 @@ const EnvFilePath = "/etc/tripcoil/agent.env"
 const defaultConfig = `# Tripcoil's configuration. After a change: run tripcoil doctor as root, then restart or reload the service.
 version: 1
 interval: 6h
-autoUpdate: true         # before each run, install a newer signed release of the same major version
+autoUpdate: %t        # true: before each run, install a newer signed release of the same major version, as root
 review:
   agent: %s            # claude | codex | none
   command: ""              # path to the CLI; empty: look it up on the system path
@@ -131,4 +131,6 @@ retention:
   keepRuns: 30             # the last reviewed run is always kept as well
 `
 
-func DefaultConfig(agent string) string { return fmt.Sprintf(defaultConfig, agent) }
+func DefaultConfig(agent string, autoUpdate bool) string {
+	return fmt.Sprintf(defaultConfig, autoUpdate, agent)
+}

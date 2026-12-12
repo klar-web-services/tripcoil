@@ -149,6 +149,9 @@ func execute(ctx context.Context, d deps, cfg config.Config, trigger string, noR
 		return nil, "", fmt.Errorf("%s: cannot create the run folder: %v", problem.RunFolderUnwritable, err)
 	}
 	rec := run.NewRecord(id, start, trigger, map[string]string{"tripcoil": buildinfo.Version, "grype": grype.Version})
+	if v, err := d.latest(ctx); err == nil {
+		rec.Versions["tripcoilLatest"] = v
+	}
 	cacheDir := filepath.Join(d.stateDir, "cache")
 	write := func(name string, v any) error {
 		err := run.WriteJSON(filepath.Join(dir, name), v, 0o640)
@@ -394,6 +397,9 @@ func printRun(stdout io.Writer, sudo string, rec *run.Record, dir string, asJSON
 		fmt.Fprintf(stdout, "  error %s: %s\n", e.Code, oneLine(e.Message))
 	}
 	fmt.Fprintf(stdout, "Evidence: %s\nRead the report with: %stripcoil report --run %s\n", dir, sudo, rec.RunID)
+	if n := updateNote(rec.Versions["tripcoil"], rec.Versions["tripcoilLatest"], sudo); n != "" {
+		fmt.Fprintln(stdout, n)
+	}
 	return rec.ExitCode
 }
 

@@ -66,7 +66,7 @@ func TestExtractToken(t *testing.T) {
 func tokenHost(t *testing.T, input, out string, err error) *fakeHost {
 	f := newFake(t, Systemd)
 	f.Terminal = func() bool { return true }
-	f.In = strings.NewReader(input)
+	f.In = strings.NewReader("\n" + input)
 	f.SetupToken = func(cli string) ([]byte, error) {
 		if cli != "/usr/bin/claude" {
 			t.Errorf("setup-token ran %s", cli)
@@ -212,7 +212,7 @@ func TestSetupNamesARejectedCommand(t *testing.T) {
 	f.FindCLI = func(command, name string) (string, error) { return "", errors.New(command + " is not owned by root") }
 	os.MkdirAll(filepath.Join(f.Root, "etc/tripcoil"), 0o755)
 	os.WriteFile(filepath.Join(f.Root, EnvFilePath), []byte("CLAUDE_CODE_OAUTH_TOKEN=x\n"), 0o600)
-	os.WriteFile(filepath.Join(f.Root, "etc/tripcoil/tripcoil.yaml"), []byte(strings.Replace(DefaultConfig("claude"), `command: ""`, "command: /opt/claude", 1)), 0o644)
+	os.WriteFile(filepath.Join(f.Root, "etc/tripcoil/tripcoil.yaml"), []byte(strings.Replace(DefaultConfig("claude", false), `command: ""`, "command: /opt/claude", 1)), 0o644)
 	ready, _, err := f.Setup(Options{})
 	out := f.out.String()
 	if err != nil || ready || !strings.Contains(out, "! review.command: /opt/claude is not owned by root; correct it in /etc/tripcoil/tripcoil.yaml.\n") ||

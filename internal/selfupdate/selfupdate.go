@@ -175,6 +175,12 @@ func Decide(current, latest string) (Decision, error) {
 	return Current, nil
 }
 
+// IsRelease reports whether v is a plain X.Y.Z release, not a development build.
+func IsRelease(v string) bool {
+	_, err := parse(v)
+	return err == nil
+}
+
 func parse(v string) ([3]int, error) {
 	var n [3]int
 	parts := strings.Split(v, ".")

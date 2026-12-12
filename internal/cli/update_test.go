@@ -99,11 +99,12 @@ func TestRunUpdatesFirst(t *testing.T) {
 		name, config, env string
 		check, reexec     bool
 	}{
-		{"updated", "version: 1\n", "", true, true},
-		{"up to date", "version: 1\n", "", true, false},
+		{"updated", "version: 1\nautoUpdate: true\n", "", true, true},
+		{"up to date", "version: 1\nautoUpdate: true\n", "", true, false},
+		{"off by default", "version: 1\n", "", false, false},
 		{"turned off", "version: 1\nautoUpdate: false\n", "", false, false},
-		{"the new version", "version: 1\n", updatedEnv, false, false},
-		{"in the scope", "version: 1\n", scopeEnv, false, false},
+		{"the new version", "version: 1\nautoUpdate: true\n", updatedEnv, false, false},
+		{"in the scope", "version: 1\nautoUpdate: true\n", scopeEnv, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := testDeps(t, sampleInventory(), nil)
@@ -135,7 +136,7 @@ func TestRunUpdatesFirst(t *testing.T) {
 
 func TestDaemonUpdatesBeforeEachRun(t *testing.T) {
 	d, runs := daemonDeps(t, 3)
-	if err := os.WriteFile(d.configPath, []byte("version: 1\ninterval: 2h\n"), 0o644); err != nil {
+	if err := os.WriteFile(d.configPath, []byte("version: 1\ninterval: 2h\nautoUpdate: true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(updatedEnv, "1")
@@ -153,5 +154,46 @@ func TestDaemonUpdatesBeforeEachRun(t *testing.T) {
 	// The first run is the new version's, just started after an update: it does not look again.
 	if len(*runs) != 3 || len(checks) != 2 || checks[0] != 1 || checks[1] != 2 || reexecs != 1 {
 		t.Fatalf("runs %d, checks before runs %v, reexecs %d", len(*runs), checks, reexecs)
+	}
+}
+
+func TestUpdateSkip(t *testing.T) {
+	for _, c := range []struct{ current, latest, want string }{
+		{"2.5.1", "2.5.1", "tripcoil 2.5.1 is already up to date."},
+		{"2.6.0", "2.5.1", "tripcoil 2.6.0 is newer than the latest release, 2.5.1, so nothing changed."},
+		{"2.5.1", "2.6.0", ""},
+		{"2.5.1", "3.0.0", ""},
+		{"dev", "2.5.1", ""},
+	} {
+		if got := updateSkip(c.current, c.latest); got != c.want {
+			t.Errorf("%s → %s: %q, want %q", c.current, c.latest, got, c.want)
+		}
+	}
+}
+
+func TestUpdateNote(t *testing.T) {
+	for _, c := range []struct{ current, latest, want string }{
+		{"2.5.1", "2.6.0", "tripcoil 2.6.0 is out (this is 2.5.1): sudo tripcoil update"},
+		{"2.5.1", "3.0.0", "tripcoil 3.0.0, a new major version, is out (this is 2.5.1): sudo tripcoil update"},
+		{"2.6.0", "2.6.0", ""},
+		{"2.6.0", "2.5.1", ""},
+		{"2.6.0", "", ""},
+		{"dev", "2.6.0", ""},
+	} {
+		if got := updateNote(c.current, c.latest, "sudo "); got != c.want {
+			t.Errorf("%s → %s: %q, want %q", c.current, c.latest, got, c.want)
+		}
+	}
+}
+
+func TestRunRecordsTheLatestRelease(t *testing.T) {
+	d := testDeps(t, sampleInventory(), nil)
+	d.latest = func(context.Context) (string, error) { return "9.9.9", nil }
+	var out, errb bytes.Buffer
+	if code := dispatch([]string{"run", "--no-review", "--json"}, &out, &errb, d); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	if !strings.Contains(out.String(), `"tripcoilLatest": "9.9.9"`) {
+		t.Fatalf("record:\n%s", out.String())
 	}
 }

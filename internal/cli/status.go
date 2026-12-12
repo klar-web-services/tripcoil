@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/klar-web-services/tripcoil/internal/buildinfo"
 	"github.com/klar-web-services/tripcoil/internal/config"
 	"github.com/klar-web-services/tripcoil/internal/daemon"
 	"github.com/klar-web-services/tripcoil/internal/problem"
@@ -119,6 +120,9 @@ func runStatus(args []string, stdout, stderr io.Writer, d deps) int {
 			return
 		}
 		line(k, fmt.Sprintf("%s %s (as of the last run)", verb, when(t, now)))
+	}
+	if n := updateNote(buildinfo.Version, version("tripcoilLatest"), d.sudo); n != "" {
+		line("Update", n+" (as of the last run)")
 	}
 	data("Grype database", "grypeDB", "built")
 	data("Kernel CNA data", "kernelData", "checked")

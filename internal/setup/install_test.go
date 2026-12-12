@@ -49,7 +49,7 @@ func TestClaudeCodeSkipped(t *testing.T) {
 	f := withoutClaude(t, "apt-get")
 	f.tools["node"], f.tools["npm"] = true, true
 	f.replies["node --version"] = "v22.1.0\n"
-	f.In = strings.NewReader("no\n")
+	f.In = strings.NewReader("\nno\n")
 	if _, _, err := f.Setup(Options{Agent: "claude"}); err != nil {
 		t.Fatal(err)
 	}
