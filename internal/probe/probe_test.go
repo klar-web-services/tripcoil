@@ -26,7 +26,7 @@ func setup(t *testing.T) (*Setup, string) {
 	}
 	os.MkdirAll(run, 0o755)
 	s, err := Prepare(state, filepath.Join(state, "etc-tripcoil"), run, "", os.Getuid(), os.Getgid(),
-		[]netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("fe80::1")}, []netip.Addr{netip.MustParseAddr("127.0.0.53"), netip.MustParseAddr("10.53.0.1"), netip.MustParseAddr("1.1.1.1")})
+		[]netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("fe80::1")}, []netip.Addr{netip.MustParseAddr("127.0.0.53"), netip.MustParseAddr("10.53.0.1"), netip.MustParseAddr("1.1.1.1")}, "127.0.0.1:1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +52,12 @@ func TestRunOutsideSandbox(t *testing.T) {
 		l.Close()
 		wantTCP = []string{"127.0.0.1:" + port, "[::1]:" + port, "127.0.0.53:" + port, "169.254.169.254:80"}
 	}
-	wantUDP := append(slices.Clone(wantTCP[:len(wantTCP)-1]), "10.53.0.1:"+port, "169.254.169.254:80")
+	wantUDP := []string{"10.53.0.1:" + port, "169.254.169.254:80"}
 	if !slices.Equal(a.TCP, wantTCP) || !slices.Equal(a.UDP, wantUDP) {
 		t.Fatalf("tcp %v udp %v, want %v %v", a.TCP, a.UDP, wantTCP, wantUDP)
+	}
+	if !a.Interfaces || a.Proxy != "127.0.0.1:1" || a.Refused != "127.0.0.1:"+port {
+		t.Fatalf("network checks %v %q %q", a.Interfaces, a.Proxy, a.Refused)
 	}
 	if !a.ClearKeyrings {
 		t.Error("the agent's keyrings are not cleared")
@@ -63,7 +66,7 @@ func TestRunOutsideSandbox(t *testing.T) {
 	a.TCP = a.TCP[:len(a.TCP)-1]
 	a.UDP = a.UDP[:len(a.UDP)-2]
 	checks := Run(a)
-	n := 3 + 1 + len(a.Private) + 1 + 1 + len(a.TCP) + len(a.UDP)
+	n := 3 + 1 + len(a.Private) + 1 + 1 + len(a.TCP) + len(a.UDP) + 2
 	if len(checks) != n {
 		t.Fatalf("got %d checks: %+v", len(checks), checks)
 	}
@@ -109,6 +112,39 @@ func TestChecksBlocked(t *testing.T) {
 	data, _ := json.Marshal(checks)
 	if f := Failures(a, data); len(f) != 0 {
 		t.Errorf("failures %q", f)
+	}
+}
+
+func TestProxyCheck(t *testing.T) {
+	answer := func(status string) string {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				c.Read(make([]byte, 512))
+				c.Write([]byte("HTTP/1.1 " + status + "\r\n\r\n"))
+				c.Close()
+			}
+		}()
+		return l.Addr().String()
+	}
+	if c := proxyCheck(answer("403 Forbidden"), "127.0.0.1:22"); !c.Blocked || c.Result != "HTTP/1.1 403 Forbidden" {
+		t.Errorf("403: %+v", c)
+	}
+	if c := proxyCheck(answer("200 Connection established"), "127.0.0.1:22"); c.Blocked {
+		t.Errorf("200: %+v", c)
+	}
+	l, _ := net.Listen("tcp4", "127.0.0.1:0")
+	l.Close()
+	if c := proxyCheck(l.Addr().String(), "127.0.0.1:22"); c.Blocked || !strings.HasPrefix(c.Result, "proxy ") {
+		t.Errorf("no proxy: %+v", c)
 	}
 }
 

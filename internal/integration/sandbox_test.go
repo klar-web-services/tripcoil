@@ -80,6 +80,7 @@ echo "CHECK first $(run) $(summary) | $(head -1 $R/report.md)"
 [ "$FULL" = 1 ] || exit 0
 echo "CHECK entries $(entries)"
 echo "CHECK probe 0 $(grep -o '"blocked":true' $R/agent/probe.json | wc -l) blocked, $(grep -o '"blocked":false' $R/agent/probe.json | wc -l) not"
+echo "CHECK netlog $(grep -q ' 127.0.0.1:7777 refused: ' $R/agent/network.log && echo refused) $(grep -q ' deb.debian.org:443 allowed$' $R/agent/network.log && echo allowed)"
 echo "CHECK again $(run --force-review) $(summary) |"
 config claude 5s sleep
 echo "CHECK timeout $(run --force-review) $(head -1 $R/report.md) | leftovers $(leftovers)"
@@ -112,7 +113,7 @@ func TestSandbox(t *testing.T) {
 		t.Fatalf("go build stubcli: %v\n%s", err, out)
 	}
 	cache := preparedCache(t)
-	const done = "write-etc=read-only-file-system marker=absent dns=ok allowed=connected blocked=connection-refused pids="
+	const done = "write-etc=read-only-file-system marker=absent dns=error allowed=connected blocked=refused direct=connection-refused listed=connected unlisted=refused pids="
 	cases := []struct {
 		name, image string
 		full        bool
@@ -180,6 +181,7 @@ func TestSandbox(t *testing.T) {
 			if tc.full {
 				for k, v := range map[string][]string{
 					"probe":     {" blocked, 0 not"},
+					"netlog":    {"refused allowed"},
 					"again":     {"0 " + done},
 					"timeout":   {"1 ⚠️ Audit only (AI review failed: AGENT_TIMEOUT)", "leftovers 0"},
 					"auth":      {"1 ⚠️ Audit only (AI review failed: AGENT_AUTH)"},

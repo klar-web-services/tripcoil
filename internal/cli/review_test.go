@@ -377,7 +377,7 @@ func TestRunReviewUnsupported(t *testing.T) {
 func TestRunReviewWarningsOnFailure(t *testing.T) {
 	calls := 0
 	d := reviewDeps(t, fakeAgent{calls: &calls})
-	restored := problem.New(problem.Warning, problem.AgentNetworkRestored, "review", "restored")
+	restored := problem.New(problem.Warning, problem.AgentUnitLeft, "review", "left")
 	d.agent = func(config.Config) review.Agent {
 		return agentFunc(func(context.Context, string) (output, error) {
 			return output{CLI: "claude 2.1.309", Warnings: []problem.Problem{restored}},

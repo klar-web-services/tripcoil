@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,8 +22,13 @@ func spec(t *testing.T) Spec {
 	return Spec{Name: "20261115T061500Z-3fa2-agent", StateDir: state, ConfigDir: filepath.Join(state, "etc-tripcoil"),
 		RunDir: filepath.Join(state, "runs/20261115T061500Z-3fa2"), User: User{Name: "tripcoil-agent", UID: 990, GID: 990},
 		Env: []string{"DISABLE_AUTOUPDATER=1"}, EnvFile: "/etc/tripcoil/agent.env", Timeout: 60 * time.Minute,
-		MemoryMax: "2G", CPUQuota: "100%", Command: []string{"/usr/local/bin/claude", "-p", "prompt"}}
+		MemoryMax: "2G", CPUQuota: "100%", Command: []string{"/usr/local/bin/claude", "-p", "prompt"}, Net: fakeNet{}}
 }
+
+type fakeNet struct{}
+
+func (fakeNet) Path() string              { return "/proc/4242/task/4243/ns/net" }
+func (fakeNet) Start(cmd *exec.Cmd) error { return cmd.Start() }
 
 func TestSystemdArgs(t *testing.T) {
 	s := spec(t)
@@ -59,7 +65,7 @@ TemporaryFileSystem=/tmp:mode=1777 /var/tmp:mode=1777 /dev/shm:mode=1777
 -p
 RemoveIPC=yes
 -p
-ReadOnlyPaths=/run
+TemporaryFileSystem=/run:ro
 -p
 SystemCallFilter=~@keyring
 -p
@@ -80,6 +86,8 @@ TasksMax=4096
 Nice=10
 -p
 IOSchedulingClass=idle
+-p
+NetworkNamespacePath=/proc/4242/task/4243/ns/net
 -p
 EnvironmentFile=/etc/tripcoil/agent.env
 -E
@@ -110,7 +118,7 @@ func TestBwrapArgs(t *testing.T) {
 			home += " --tmpfs " + h
 		}
 	}
-	want := "--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp" + home +
+	want := "--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --remount-ro /run" + home +
 		" --tmpfs /var/lib/tripcoil/etc-tripcoil --tmpfs /var/lib/tripcoil/cache --tmpfs /var/lib/tripcoil/runs" +
 		" --ro-bind /var/lib/tripcoil/runs/20261115T061500Z-3fa2 /var/lib/tripcoil/runs/20261115T061500Z-3fa2" +
 		" --bind /var/lib/tripcoil/agent-home /var/lib/tripcoil/agent-home --chdir /var/lib/tripcoil/runs/20261115T061500Z-3fa2" +

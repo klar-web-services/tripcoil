@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,6 +35,15 @@ type Spec struct {
 	Command   []string
 	Stdout    io.Writer
 	Stderr    io.Writer
+	// Net is the network namespace the sandbox runs in; without it, the host's.
+	Net Net
+}
+
+// Net is a network namespace that a sandbox joins: systemd by its file, bubblewrap by being
+// started from inside it.
+type Net interface {
+	Path() string
+	Start(cmd *exec.Cmd) error
 }
 
 func (s Spec) Home() string { return filepath.Join(s.StateDir, "agent-home") }

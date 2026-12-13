@@ -70,6 +70,20 @@ Claude Code reviews run on your Claude subscription (Pro or Max), not API billin
 The review runs the CLI as the unprivileged user `tripcoil-agent` in an OS-enforced sandbox; on
 systemd it needs systemd 247 or later.
 
+### What the agent can reach
+
+The sandbox has a network namespace of its own, with only loopback in it. Its one way out is a
+proxy inside Tripcoil, which connects only to the agent's provider (Claude Code:
+`api.anthropic.com`, `claude.ai`, `platform.claude.com`; Codex: `api.openai.com`,
+`auth.openai.com`, `chatgpt.com`), to the registries of the images the run found, to
+`review.allowHosts`, and to these sites, where the review checks advisories and upstream fixes
+(`*.` includes subdomains): `nvd.nist.gov`, `services.nvd.nist.gov`, `www.cve.org`, `cveawg.mitre.org`, `osv.dev`, `api.osv.dev`, `www.cisa.gov`, `api.first.org`, `www.kb.cert.org`, `euvd.enisa.europa.eu`, `*.debian.org`, `ubuntu.com`, `*.ubuntu.com`, `launchpad.net`, `*.launchpad.net`, `*.redhat.com`, `*.fedoraproject.org`, `*.centos.org`, `*.rockylinux.org`, `*.almalinux.org`, `linux.oracle.com`, `alas.aws.amazon.com`, `*.alpinelinux.org`, `archlinux.org`, `*.archlinux.org`, `*.suse.com`, `*.opensuse.org`, `*.kernel.org`, `github.com`, `api.github.com`, `raw.githubusercontent.com`, `gitlab.com`, `codeberg.org`, `registry.npmjs.org`, `pypi.org`, `proxy.golang.org`, `pkg.go.dev`, `vuln.go.dev`, `crates.io`, `rustsec.org`, `rubygems.org`, `repo1.maven.org`, `api.nuget.org`, `packagist.org`, `registry-1.docker.io`, `auth.docker.io`, `hub.docker.com`, `ghcr.io`, `lscr.io`, `quay.io`, `gcr.io`, `mcr.microsoft.com`, `public.ecr.aws`, `registry.gitlab.com`.
+It never connects to private or local addresses that `review.allowAddresses` does not name. The
+agent makes no DNS query of its own, web search runs at the provider, and each run's
+`agent/network.log` lists every connection the proxy opened or refused.
+
+### Updates
+
 Tripcoil does not update itself unless you turn that on; `setup` asks. With `autoUpdate: true`,
 it installs a newer signed release of the same major version before each run, as root, so whoever
 can sign a Tripcoil release can then run code as root on the machine. Without it, `tripcoil
@@ -102,7 +116,8 @@ review:
   envFile: /etc/tripcoil/agent.env # root-only KEY=value lines for the CLI, such as its token
   memoryMax: 2G
   cpuQuota: 100%           # of one CPU
-  allowAddresses: []       # private or local addresses the agent may reach (proxy, model gateway)
+  allowHosts: []           # more hosts the agent may reach through Tripcoil's proxy, such as a model gateway; "*.example.org" includes subdomains
+  allowAddresses: []       # private or local addresses it may reach, by name or address
 audit:
   maxDatabaseAgeHours: 48
   newImages: true          # when an image's tag now points to a newer image, download and scan that one too

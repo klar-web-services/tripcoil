@@ -39,6 +39,7 @@ review:
   envFile: /etc/tripcoil/agent.env
   memoryMax: 1G
   cpuQuota: 50%
+  allowHosts: [gateway.example.org, "*.corp.example"]
   allowAddresses: [10.0.0.5, 192.168.0.0/16, "fd00::1"]
 audit:
   maxDatabaseAgeHours: 24
@@ -53,7 +54,7 @@ retention:
 	r := c.Review
 	if c.Interval.Std() != 4*time.Hour || r.Agent != "codex" || r.Command != "/usr/local/bin/codex" || r.Model != "gpt-5.2" ||
 		len(r.ExtraArgs) != 1 || r.Timeout.Std() != 45*time.Minute || r.MaxAge.Std() != 72*time.Hour ||
-		r.EnvFile != "/etc/tripcoil/agent.env" || r.MemoryMax != "1G" || r.CPUQuota != "50%" || len(r.AllowAddresses) != 3 ||
+		r.EnvFile != "/etc/tripcoil/agent.env" || r.MemoryMax != "1G" || r.CPUQuota != "50%" || len(r.AllowAddresses) != 3 || len(r.AllowHosts) != 2 ||
 		c.Audit.MaxDatabaseAgeHours != 24 || c.Retention.KeepRuns != 10 || c.Missing {
 		t.Fatalf("parsed %+v", c)
 	}
@@ -80,6 +81,7 @@ func TestProblems(t *testing.T) {
 		{"version quoted", "version: '1'\n", `line 1: expected a whole number, found "1"`},
 		{"version 2", "version: 2\n", "line 1: version must be 1, found 2"},
 		{"bad address", "version: 1\nreview:\n  allowAddresses: [10.0.0.5, nope]\n", `line 3: review.allowAddresses[1]: "nope" is not an IP address or CIDR range`},
+		{"bad host", "version: 1\nreview:\n  allowHosts: [ok.example, \"https://x.example\"]\n", `line 3: review.allowHosts[1]: "https://x.example" is not a host name such as gateway.example.org or *.example.org`},
 		{"memory", "version: 1\nreview:\n  memoryMax: 2GB\n", `line 3: review.memoryMax must be a size such as 2G or 512M, found "2GB"`},
 		{"cpu", "version: 1\nreview:\n  cpuQuota: \"100\"\n", `line 3: review.cpuQuota must be a percentage such as 100%, found "100"`},
 		{"short timeout", "version: 1\nreview:\n  timeout: 500ms\n", "line 3: review.timeout must be at least 1s, found 500ms"},

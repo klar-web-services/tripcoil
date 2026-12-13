@@ -12,9 +12,9 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -22,7 +22,6 @@ import (
 
 	"github.com/klar-web-services/tripcoil/internal/agentnet"
 	"github.com/klar-web-services/tripcoil/internal/config"
-	"github.com/klar-web-services/tripcoil/internal/inventory"
 	"github.com/klar-web-services/tripcoil/internal/probe"
 	"github.com/klar-web-services/tripcoil/internal/problem"
 	"github.com/klar-web-services/tripcoil/internal/review"
@@ -43,25 +42,28 @@ type deps struct {
 	platform func() (sandbox.Sandbox, func() error, error)
 	user     func() (sandbox.User, error)
 	findCLI  func(command, name string) (string, error)
-	apply    func(agentnet.Policy) error
-	present  func() (bool, error)
-	remove   func() error
+	isolate  func(agentnet.Policy, io.Writer) (network, error)
 	own      func() ([]netip.Addr, error)
 	resolv   string
 	exe      func() (string, error)
-	watch    time.Duration
 	now      func() time.Time
 	mount    func(home string, size int64, uid, gid uint32) error
 	unmount  func(home string)
-	kernel   func() (running string, installed []string)
+}
+
+// network is the review's own network namespace, and the proxy that is its only way out.
+type network interface {
+	sandbox.Net
+	Addr() string
+	Env() []string
+	Close()
 }
 
 func New(cfg config.Config, stateDir, configDir string) *Host {
 	return &Host{cfg: cfg, stateDir: stateDir, configDir: configDir, d: deps{
 		platform: hostPlatform, user: LookupUser, findCLI: FindCLI,
-		apply: agentnet.Apply, present: agentnet.Present, remove: agentnet.Delete, own: agentnet.OwnAddrs,
-		resolv: "/etc/resolv.conf", exe: os.Executable, watch: 5 * time.Second, now: time.Now, mount: mountHome, unmount: unmountHome,
-		kernel: func() (string, []string) { return inventory.ReplacedKernel("/") },
+		isolate: func(p agentnet.Policy, log io.Writer) (network, error) { return agentnet.Isolate(p, log) },
+		own:     agentnet.OwnAddrs, resolv: "/etc/resolv.conf", exe: os.Executable, now: time.Now, mount: mountHome, unmount: unmountHome,
 	}}
 }
 
@@ -112,8 +114,8 @@ func (h *Host) Check(ctx context.Context, runDir string) (string, error) {
 	return s.CLI, nil
 }
 
-// Session is the sandbox prepared for one review: the agent's user, its network table, and the
-// probe that showed the sandbox holds. Each question runs the CLI anew in an emptied home, so no
+// Session is the sandbox prepared for one review: the agent's user, its network namespace and
+// proxy, and the probe that showed the sandbox holds. Each question runs the CLI anew in an emptied home, so no
 // question sees what an earlier one left. Close it, whatever Open returned.
 type Session struct {
 	h        *Host
@@ -127,11 +129,11 @@ type Session struct {
 	parent   context.Context
 	ctx      context.Context
 	// until is when the review's time (review.timeout) is up: no question runs past it.
-	until    time.Time
-	closers  []func()
-	warnings func() []problem.Problem
-	left     []problem.Problem
-	asked    bool
+	until   time.Time
+	closers []func()
+	netEnv  []string
+	left    []problem.Problem
+	asked   bool
 	// CLI is the agent CLI and its version.
 	CLI string
 }
@@ -142,19 +144,12 @@ func (s *Session) Close() []problem.Problem {
 		s.closers[i]()
 	}
 	s.closers = nil
-	var out []problem.Problem
-	if s.warnings != nil {
-		out = s.warnings()
-	}
-	return append(out, s.left...)
+	return s.left
 }
 
 func (s *Session) stopped(err error) error {
 	if s.parent.Err() != nil {
 		return s.parent.Err()
-	}
-	if c := context.Cause(s.ctx); c != nil {
-		return c
 	}
 	return err
 }
@@ -202,41 +197,40 @@ func (h *Host) Open(ctx context.Context, runDir, name string) (*Session, error) 
 		os.RemoveAll(s.home)
 	})
 
-	policy, err := h.policy(u)
+	policy, err := h.policy(runDir)
 	if err != nil {
 		return s, fail(problem.AgentSandbox, "%v", err)
 	}
-	if err := h.d.apply(policy); err != nil {
-		// The kernel answers ENOENT for an expression whose module it cannot load.
-		if running, installed := h.d.kernel(); errors.Is(err, syscall.ENOENT) && len(installed) > 0 {
-			return s, fail(problem.KernelRebootRequired, "the running kernel %s was replaced by an update (installed: %s), so the modules the agent's network table needs cannot load: reboot the machine",
-				running, strings.Join(installed, ", "))
-		}
-		return s, fail(problem.AgentSandbox, "cannot write the agent's network table (nftables): %v", err)
+	log, err := os.OpenFile(filepath.Join(agentDir, "network.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return s, &review.Failure{Code: problem.RunFolderUnwritable, Message: err.Error()}
+	}
+	s.closers = append(s.closers, func() { log.Close() })
+	nw, err := h.d.isolate(policy, &capped{w: log, left: maxNetworkLog})
+	if err != nil {
+		return s, fail(problem.AgentSandbox, "cannot give the agent a network namespace of its own: %v", err)
 	}
 	s.closers = append(s.closers, func() {
-		// No unit of this review may outlive its network table: one that cannot be stopped keeps it.
 		if stopLeftovers != nil {
 			if err := stopLeftovers(); err != nil {
 				s.left = append(s.left, problem.New(problem.Warning, problem.AgentUnitLeft, "review",
-					"a unit of the review could not be stopped, so the agent's network table stays in place: %v", err))
-				return
+					"a unit of the review could not be stopped; it keeps a network namespace without a way out: %v", err))
 			}
 		}
-		h.d.remove()
+		nw.Close()
 	})
-	rctx, cancel := context.WithCancelCause(ctx)
-	s.ctx = rctx
-	s.warnings = h.watchNetwork(rctx, cancel, policy)
-	s.closers = append(s.closers, func() { cancel(nil) })
-
-	if err := h.probe(rctx, sb, base, name, agentDir, policy); err != nil {
+	base.Net, s.base.Net, s.netEnv = nw, nw, nw.Env()
+	conf, err := os.ReadFile(h.d.resolv)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return s, fail(problem.AgentSandbox, "%v", err)
+	}
+	if err := h.probe(ctx, sb, base, name, agentDir, policy.Own, agentnet.Nameservers(conf), nw.Addr()); err != nil {
 		return s, s.stopped(err)
 	}
 	var ver, verErr tail
 	vs := base
-	vs.Name, vs.Command, vs.Timeout, vs.Env, vs.Stdout, vs.Stderr = name+"-version", []string{cli, "--version"}, probeTimeout, ad.Env(), &ver, &verErr
-	vres, err := sb.Run(rctx, vs)
+	vs.Name, vs.Command, vs.Timeout, vs.Env, vs.Stdout, vs.Stderr = name+"-version", []string{cli, "--version"}, probeTimeout, append(ad.Env(), s.netEnv...), &ver, &verErr
+	vres, err := sb.Run(ctx, vs)
 	switch {
 	case err != nil:
 		return s, s.stopped(fail(problem.AgentFailed, "cannot run %s --version: %v", cli, err))
@@ -300,16 +294,16 @@ func (s *Session) ask(name, prompt string, schema []byte) (_ []byte, ran bool, _
 	if name != "agent" {
 		unit = s.id + "-" + name + "-agent"
 	}
-	rs.Name, rs.Command, rs.Timeout, rs.Env = unit, append([]string{s.cli}, ad.Args(in)...), left, ad.Env()
+	rs.Name, rs.Command, rs.Timeout, rs.Env = unit, append([]string{s.cli}, ad.Args(in)...), left, append(ad.Env(), s.netEnv...)
 	rs.Stdout, rs.Stderr = outCap, io.MultiWriter(&capped{w: stderr, left: review.MaxOutput}, &errTail)
-	if context.Cause(s.ctx) != nil {
+	if s.ctx.Err() != nil {
 		return nil, false, s.stopped(nil)
 	}
 	res, err := s.sb.Run(s.ctx, rs)
 	switch {
 	case err != nil:
 		return nil, false, s.stopped(fail(problem.AgentFailed, "cannot run %s: %v", s.cli, err))
-	case context.Cause(s.ctx) != nil:
+	case s.ctx.Err() != nil:
 		return nil, true, s.stopped(nil)
 	case res.TimedOut:
 		return nil, true, fail(problem.AgentTimeout, "the review ran longer than review.timeout (%s) and was stopped", h.cfg.Review.Timeout.Std())
@@ -320,19 +314,45 @@ func (s *Session) ask(name, prompt string, schema []byte) (_ []byte, ran bool, _
 	return data, true, err
 }
 
-func (h *Host) policy(u sandbox.User) (agentnet.Policy, error) {
+// maxNetworkLog caps agent/network.log, one line per connection the proxy opened or refused.
+const maxNetworkLog = 1 << 20
+
+// policy is what the agent may reach: its provider, the Sources, the registries of this run's
+// images, and what the configuration adds.
+func (h *Host) policy(runDir string) (agentnet.Policy, error) {
 	own, err := h.d.own()
 	if err != nil {
 		return agentnet.Policy{}, fmt.Errorf("cannot list the host's addresses: %v", err)
 	}
-	conf, err := os.ReadFile(h.d.resolv)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return agentnet.Policy{}, err
-	}
-	return agentnet.Policy{UID: u.UID, Nameservers: agentnet.Nameservers(conf), Allow: agentnet.ParseAllow(h.cfg.Review.AllowAddresses), Own: own}, nil
+	hosts := append(agentnet.Hosts(h.cfg.Review.Agent), registries(runDir)...)
+	return agentnet.Policy{Hosts: append(hosts, h.cfg.Review.AllowHosts...), Allow: agentnet.ParseAllow(h.cfg.Review.AllowAddresses), Own: own}, nil
 }
 
-func (h *Host) probe(ctx context.Context, sb sandbox.Sandbox, base sandbox.Spec, id, agentDir string, policy agentnet.Policy) error {
+// registries are the hosts of the registries this run's images come from, where the review asks
+// whether a tag moved.
+func registries(runDir string) []string {
+	var inv struct {
+		Origins []struct {
+			Ref string `json:"ref"`
+		} `json:"origins"`
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, "inventory.json"))
+	if err != nil || json.Unmarshal(data, &inv) != nil {
+		return nil
+	}
+	var out []string
+	for _, o := range inv.Origins {
+		if o.Ref == "" {
+			continue
+		}
+		if r := agentnet.Registry(o.Ref); !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (h *Host) probe(ctx context.Context, sb sandbox.Sandbox, base sandbox.Spec, id, agentDir string, own, nameservers []netip.Addr, proxy string) error {
 	exe, err := h.d.exe()
 	if err != nil {
 		return fail(problem.AgentSandbox, "cannot find Tripcoil's own binary for the probe: %v", err)
@@ -343,7 +363,7 @@ func (h *Host) probe(ctx context.Context, sb sandbox.Sandbox, base sandbox.Spec,
 		return fail(problem.AgentSandbox, "cannot copy Tripcoil's binary for the probe: %v", err)
 	}
 	defer os.Remove(bin)
-	setup, err := probe.Prepare(h.stateDir, h.configDir, base.RunDir, base.Home(), int(base.User.UID), int(base.User.GID), policy.Own, policy.Nameservers)
+	setup, err := probe.Prepare(h.stateDir, h.configDir, base.RunDir, base.Home(), int(base.User.UID), int(base.User.GID), own, nameservers, proxy)
 	if err != nil {
 		return fail(problem.AgentSandbox, "cannot prepare the sandbox probe: %v", err)
 	}
@@ -366,43 +386,6 @@ func (h *Host) probe(ctx context.Context, sb sandbox.Sandbox, base sandbox.Spec,
 		return fail(problem.AgentSandbox, "%s", msg)
 	}
 	return nil
-}
-
-func (h *Host) watchNetwork(ctx context.Context, stop context.CancelCauseFunc, p agentnet.Policy) func() []problem.Problem {
-	wctx, wcancel := context.WithCancel(ctx)
-	var mu sync.Mutex
-	var warns []problem.Problem
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		t := time.NewTicker(h.d.watch)
-		defer t.Stop()
-		for {
-			select {
-			case <-wctx.Done():
-				return
-			case <-t.C:
-			}
-			if ok, err := h.d.present(); err == nil && ok {
-				continue
-			}
-			if err := h.d.apply(p); err != nil {
-				stop(fail(problem.AgentSandbox, "the agent's network table was removed and could not be restored: %v", err))
-				return
-			}
-			mu.Lock()
-			warns = append(warns, problem.New(problem.Warning, problem.AgentNetworkRestored, "review",
-				"the agent's network table was removed during the review (by a firewall reload?) and was restored"))
-			mu.Unlock()
-		}
-	}()
-	return func() []problem.Problem {
-		wcancel()
-		<-done
-		mu.Lock()
-		defer mu.Unlock()
-		return warns
-	}
 }
 
 // hostPlatform picks the sandbox: a transient unit when systemd is the init system (247 or

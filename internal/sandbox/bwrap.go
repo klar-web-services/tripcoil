@@ -21,7 +21,7 @@ type Bwrap struct {
 // BwrapArgs is bubblewrap's command line for s. The environment is bubblewrap's own, which it
 // passes on: values on the command line, such as credentials, would show in ps.
 func BwrapArgs(s Spec) []string {
-	a := []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
+	a := []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run", "--remount-ro", "/run"}
 	for _, h := range append([]string{"/home", "/root"}, s.hidden()...) {
 		if exists(h) {
 			a = append(a, "--tmpfs", h)
@@ -79,7 +79,11 @@ func (d Bwrap) Run(ctx context.Context, s Spec) (Result, error) {
 		UseCgroupFD: true, CgroupFD: int(cg.Fd()),
 		Setpgid: true, Pdeathsig: syscall.SIGKILL,
 	}
-	if err := cmd.Start(); err != nil {
+	start := cmd.Start
+	if s.Net != nil {
+		start = func() error { return s.Net.Start(cmd) }
+	}
+	if err := start(); err != nil {
 		return Result{}, err
 	}
 	done := make(chan error, 1)

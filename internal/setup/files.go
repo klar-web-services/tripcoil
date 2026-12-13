@@ -28,7 +28,8 @@ type File struct {
 
 // unit is the systemd service. It has no sandboxing of its own on purpose: Tripcoil mounts the
 // agent's home where the review's units must see it (no mount namespace), and it needs
-// CAP_SYS_ADMIN (map_files, the mount), CAP_NET_ADMIN (nftables) and the host's network.
+// CAP_SYS_ADMIN (map_files, the mount, the agent's network namespace), CAP_NET_ADMIN (that
+// namespace's loopback) and the host's network.
 // OOMPolicy=continue: when the kernel kills a Grype process at MemoryMax, that origin fails and
 // the run goes on, instead of systemd stopping the service. Exit 78 is an invalid config, which
 // a restart cannot fix; a crash (Go exits 2) is restarted.
@@ -124,7 +125,8 @@ review:
   envFile: /etc/tripcoil/agent.env # root-only KEY=value lines for the CLI, such as its token
   memoryMax: 2G
   cpuQuota: 100%%           # of one CPU
-  allowAddresses: []       # private or local addresses the agent may reach (proxy, model gateway)
+  allowHosts: []           # more hosts the agent may reach through Tripcoil's proxy, such as a model gateway; "*.example.org" includes subdomains
+  allowAddresses: []       # private or local addresses it may reach, by name or address
 audit:
   maxDatabaseAgeHours: 48
 retention:

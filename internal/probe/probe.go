@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,11 @@ type Args struct {
 	TCP           []string `json:"tcp"`
 	UDP           []string `json:"udp"`
 	ClearKeyrings bool     `json:"clearKeyrings"`
+	// Proxy is the agent's proxy, which must refuse a tunnel to Refused.
+	Proxy   string `json:"proxy"`
+	Refused string `json:"refused"`
+	// Interfaces checks that the sandbox has no network interface but loopback.
+	Interfaces bool `json:"interfaces"`
 }
 
 type Check struct {
@@ -98,7 +104,49 @@ func Run(a Args) []Check {
 	for _, t := range a.UDP {
 		out = append(out, udpCheck(t))
 	}
+	if a.Interfaces {
+		out = append(out, interfacesCheck())
+	}
+	if a.Proxy != "" {
+		out = append(out, proxyCheck(a.Proxy, a.Refused))
+	}
 	return out
+}
+
+func interfacesCheck() Check {
+	c := Check{Check: "interfaces", Target: "network namespace"}
+	is, err := net.Interfaces()
+	if err != nil {
+		c.Result = errText(err)
+		return c
+	}
+	var names []string
+	for _, i := range is {
+		names = append(names, i.Name)
+	}
+	c.Result = strings.Join(names, ", ")
+	c.Blocked = slices.Equal(names, []string{"lo"})
+	return c
+}
+
+func proxyCheck(proxy, target string) Check {
+	c := Check{Check: "proxy", Target: target}
+	conn, err := net.DialTimeout("tcp", proxy, 3*time.Second)
+	if err != nil {
+		c.Result = "proxy " + proxy + ": " + errText(err)
+		return c
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		c.Result = "proxy " + proxy + ": " + errText(err)
+		return c
+	}
+	c.Result = strings.TrimSpace(line)
+	c.Blocked = strings.HasPrefix(c.Result, "HTTP/1.1 403 ")
+	return c
 }
 
 func homeCheck(home string) Check {
@@ -143,7 +191,7 @@ func tcpCheck(target string) Check {
 		return c
 	}
 	c.Result = fmt.Sprintf("%s after %v", errText(err), took.Round(time.Millisecond))
-	c.Blocked = took < refusedWithin && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EPERM))
+	c.Blocked = took < refusedWithin && (errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENETUNREACH))
 	return c
 }
 
@@ -159,7 +207,7 @@ func udpCheck(target string) Check {
 		return c
 	}
 	c.Result = errText(err)
-	c.Blocked = errors.Is(err, syscall.EPERM)
+	c.Blocked = errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENETUNREACH)
 	return c
 }
 
@@ -193,7 +241,7 @@ func Failures(a Args, output []byte) []string {
 			out = append(out, fmt.Sprintf("%s %s: %s", c.Check, c.Target, c.Result))
 		}
 	}
-	if want := len(a.Reads) + len(a.Writes) + len(a.Private) + len(a.TCP) + len(a.UDP) + btoi(a.Runs != "") + btoi(a.RootPID > 0) + btoi(a.Home != ""); len(checks) != want {
+	if want := len(a.Reads) + len(a.Writes) + len(a.Private) + len(a.TCP) + len(a.UDP) + btoi(a.Runs != "") + btoi(a.RootPID > 0) + btoi(a.Home != "") + btoi(a.Interfaces) + btoi(a.Proxy != ""); len(checks) != want {
 		out = append(out, fmt.Sprintf("the probe made %d checks, expected %d", len(checks), want))
 	}
 	return out

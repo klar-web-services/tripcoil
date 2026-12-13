@@ -36,12 +36,10 @@ const (
 )
 
 const (
-	FactMissing  = "FACT_MISSING"
-	AgentMissing = "AGENT_MISSING"
-	AgentAuth    = "AGENT_AUTH"
-	AgentSandbox = "AGENT_SANDBOX"
-	// KernelRebootRequired: an update removed the running kernel, which can then not load the modules the agent's sandbox needs.
-	KernelRebootRequired = "KERNEL_REBOOT_REQUIRED"
+	FactMissing          = "FACT_MISSING"
+	AgentMissing         = "AGENT_MISSING"
+	AgentAuth            = "AGENT_AUTH"
+	AgentSandbox         = "AGENT_SANDBOX"
 	AgentTimeout         = "AGENT_TIMEOUT"
 	AgentFailed          = "AGENT_FAILED"
 	AgentRefused         = "AGENT_REFUSED"
@@ -51,7 +49,6 @@ const (
 	ReviewReachApplied   = "REVIEW_REACH_APPLIED"
 	ReviewStepFailed     = "REVIEW_STEP_FAILED"
 	ReviewIncomplete     = "REVIEW_INCOMPLETE"
-	AgentNetworkRestored = "AGENT_NETWORK_RESTORED"
 	AgentUnitLeft        = "AGENT_UNIT_LEFT"
 	// ZosiaSettingsUnreachable: the settings Zosia keeps for this machine could not be fetched or were none.
 	ZosiaSettingsUnreachable = "ZOSIA_SETTINGS_UNREACHABLE"

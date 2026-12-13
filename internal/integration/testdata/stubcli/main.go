@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +81,8 @@ func review() map[string]any {
 	os.WriteFile(marker, []byte("x"), 0o600)
 	_, err = net.LookupHost("deb.debian.org")
 	checks = append(checks, "dns="+errText(err))
-	checks = append(checks, "allowed="+dial("127.0.0.2:7777"), "blocked="+dial("127.0.0.1:7777"))
+	checks = append(checks, "allowed="+connect("127.0.0.2:7777"), "blocked="+connect("127.0.0.1:7777"), "direct="+dial("127.0.0.2:7777"),
+		"listed="+connect("deb.debian.org:443"), "unlisted="+connect("example.com:443"))
 	es, _ := os.ReadDir("/proc")
 	pids := 0
 	for _, e := range es {
@@ -173,6 +175,27 @@ func dial(addr string) string {
 	}
 	c.Close()
 	return "connected"
+}
+
+// connect asks the proxy in HTTPS_PROXY for a tunnel to target.
+func connect(target string) string {
+	c, err := net.DialTimeout("tcp", strings.TrimPrefix(os.Getenv("HTTPS_PROXY"), "http://"), 3*time.Second)
+	if err != nil {
+		return "proxy-" + errText(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(15 * time.Second))
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+	line, err := bufio.NewReader(c).ReadString('\n')
+	switch {
+	case err != nil:
+		return "proxy-" + errText(err)
+	case strings.HasPrefix(line, "HTTP/1.1 200 "):
+		return "connected"
+	case strings.HasPrefix(line, "HTTP/1.1 403 "):
+		return "refused"
+	}
+	return strings.ReplaceAll(strings.TrimSpace(line), " ", "-")
 }
 
 func errText(err error) string {

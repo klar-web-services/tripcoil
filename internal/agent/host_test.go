@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -46,7 +47,14 @@ func (f *fakeSandbox) Run(ctx context.Context, s sandbox.Spec) (sandbox.Result, 
 		if f.leak {
 			os.WriteFile(a.Private[0], []byte("x"), 0o600)
 		}
-		for _, list := range [][]string{a.Reads, a.Writes, a.Private, {a.Runs}, {a.Home}, {fmt.Sprintf("/proc/%d/cmdline", a.RootPID)}, a.TCP, a.UDP} {
+		lists := [][]string{a.Reads, a.Writes, a.Private, {a.Runs}, {a.Home}, {fmt.Sprintf("/proc/%d/cmdline", a.RootPID)}, a.TCP, a.UDP}
+		if a.Interfaces {
+			lists = append(lists, []string{"network namespace"})
+		}
+		if a.Proxy != "" {
+			lists = append(lists, []string{a.Refused})
+		}
+		for _, list := range lists {
 			for _, target := range list {
 				checks = append(checks, probe.Check{Check: "x", Target: target, Result: "r", Blocked: target != f.notBlocked})
 			}
@@ -63,39 +71,33 @@ func (f *fakeSandbox) Run(ctx context.Context, s sandbox.Spec) (sandbox.Result, 
 
 type fakeNet struct {
 	mu       sync.Mutex
-	applied  []agentnet.Policy
-	removed  int
-	present  []bool
-	applyErr []error
+	policies []agentnet.Policy
+	closed   int
+	err      error
+}
+
+type fakeNetwork struct{ n *fakeNet }
+
+func (fakeNetwork) Path() string              { return "/proc/1/task/2/ns/net" }
+func (fakeNetwork) Start(cmd *exec.Cmd) error { return cmd.Start() }
+func (fakeNetwork) Addr() string              { return "127.0.0.1:3128" }
+func (fakeNetwork) Env() []string             { return []string{"HTTPS_PROXY=http://127.0.0.1:3128"} }
+func (f fakeNetwork) Close() {
+	f.n.mu.Lock()
+	defer f.n.mu.Unlock()
+	f.n.closed++
 }
 
 func (n *fakeNet) deps(d *deps) {
-	d.apply = func(p agentnet.Policy) error {
+	d.isolate = func(p agentnet.Policy, log io.Writer) (network, error) {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		n.applied = append(n.applied, p)
-		if len(n.applyErr) > 0 {
-			err := n.applyErr[0]
-			n.applyErr = n.applyErr[1:]
-			return err
+		n.policies = append(n.policies, p)
+		if n.err != nil {
+			return nil, n.err
 		}
-		return nil
-	}
-	d.present = func() (bool, error) {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		if len(n.present) == 0 {
-			return true, nil
-		}
-		ok := n.present[0]
-		n.present = n.present[1:]
-		return ok, nil
-	}
-	d.remove = func() error {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		n.removed++
-		return nil
+		fmt.Fprintln(log, "api.anthropic.com:443 allowed")
+		return fakeNetwork{n}, nil
 	}
 }
 
@@ -120,6 +122,7 @@ func newEnv(t *testing.T, agent string, run func(ctx context.Context, s sandbox.
 	os.WriteFile(exe, []byte("binary"), 0o755)
 	cfg := config.Default()
 	cfg.Review.Agent, cfg.Review.Timeout, cfg.Review.AllowAddresses = agent, config.Duration(time.Hour), []string{"10.9.9.9"}
+	cfg.Review.AllowHosts = []string{"gateway.example.org"}
 	sb := &fakeSandbox{agent: run}
 	n := &fakeNet{}
 	h := New(cfg, state, cfgDir)
@@ -129,7 +132,7 @@ func newEnv(t *testing.T, agent string, run func(ctx context.Context, s sandbox.
 	}
 	h.d.findCLI = func(command, name string) (string, error) { return "/usr/local/bin/" + name, nil }
 	h.d.own = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil }
-	h.d.resolv, h.d.exe, h.d.watch = resolv, func() (string, error) { return exe, nil }, 10*time.Millisecond
+	h.d.resolv, h.d.exe = resolv, func() (string, error) { return exe, nil }
 	h.d.mount = func(home string, size int64, uid, gid uint32) error {
 		if size != 2<<30 || uid != uint32(os.Getuid()) {
 			t.Errorf("mount %s size %d uid %d", home, size, uid)
@@ -137,7 +140,6 @@ func newEnv(t *testing.T, agent string, run func(ctx context.Context, s sandbox.
 		return nil
 	}
 	h.d.unmount = func(string) {}
-	h.d.kernel = func() (string, []string) { return "6.1.0-28-amd64", nil }
 	start := time.Now()
 	h.d.now = func() time.Time { return start }
 	n.deps(&h.d)
@@ -153,6 +155,7 @@ func print(stdout []byte, code int) func(context.Context, sandbox.Spec) (sandbox
 
 func TestReviewClaude(t *testing.T) {
 	e := newEnv(t, "claude", print(fixture(t, "agent/claude-success.json"), 0))
+	os.WriteFile(filepath.Join(e.runDir, "inventory.json"), []byte(`{"origins":[{"ref":"ghcr.io/o/a:1"},{"ref":"nginx"},{"ref":""},{"ref":"docker.io/library/redis:7"}]}`), 0o640)
 	out, err := e.h.Review(context.Background(), e.runDir)
 	if err != nil {
 		t.Fatal(err)
@@ -175,12 +178,23 @@ func TestReviewClaude(t *testing.T) {
 		a.RunDir != e.runDir || a.MemoryMax != "2G" || a.CPUQuota != "100%" || !slices.Contains(a.Env, "DISABLE_AUTOUPDATER=1") {
 		t.Errorf("agent %+v", a)
 	}
-	want := agentnet.Policy{UID: uint32(os.Getuid()), Nameservers: []netip.Addr{netip.MustParseAddr("127.0.0.53")},
+	want := agentnet.Policy{Hosts: append(agentnet.Hosts("claude"), "ghcr.io", "registry-1.docker.io", "gateway.example.org"),
 		Allow: []netip.Prefix{netip.MustParsePrefix("10.9.9.9/32")}, Own: []netip.Addr{netip.MustParseAddr("203.0.113.7")}}
-	if len(e.net.applied) != 1 || fmt.Sprint(e.net.applied[0]) != fmt.Sprint(want) || e.net.removed != 1 {
-		t.Errorf("network: applied %v removed %d", e.net.applied, e.net.removed)
+	if len(e.net.policies) != 1 || fmt.Sprint(e.net.policies[0]) != fmt.Sprint(want) || e.net.closed != 1 {
+		t.Errorf("network: policies %v closed %d", e.net.policies, e.net.closed)
 	}
-	for _, f := range []string{"stdout", "stderr", "probe.json"} {
+	for _, s := range []sandbox.Spec{p, v, a} {
+		if s.Net == nil {
+			t.Errorf("%s runs in the host's network", s.Name)
+		}
+	}
+	if !slices.Contains(v.Env, "HTTPS_PROXY=http://127.0.0.1:3128") || !slices.Contains(a.Env, "HTTPS_PROXY=http://127.0.0.1:3128") {
+		t.Errorf("proxy env: %v %v", v.Env, a.Env)
+	}
+	if log, _ := os.ReadFile(filepath.Join(e.runDir, "agent", "network.log")); string(log) != "api.anthropic.com:443 allowed\n" {
+		t.Errorf("network.log %q", log)
+	}
+	for _, f := range []string{"stdout", "stderr", "probe.json", "network.log"} {
 		fi, err := os.Stat(filepath.Join(e.runDir, "agent", f))
 		if err != nil || fi.Mode().Perm() != 0o600 {
 			t.Errorf("agent/%s: %v", f, err)
@@ -243,8 +257,8 @@ func TestReviewFailures(t *testing.T) {
 				return e.sb, func() error { return errors.New("systemctl stop failed") }, nil
 			}
 		}, problem.AgentSandbox, "systemctl stop failed", 0},
-		{"no nftables", func(e *env) { e.net.applyErr = []error{errors.New("protocol not supported")} },
-			problem.AgentSandbox, "cannot write the agent's network table (nftables): protocol not supported", 0},
+		{"no namespace", func(e *env) { e.net.err = errors.New("unshare the network namespace: operation not permitted") },
+			problem.AgentSandbox, "cannot give the agent a network namespace of its own: unshare the network namespace: operation not permitted", 0},
 		{"probe not blocked", func(e *env) { e.sb.notBlocked = "169.254.169.254:80" },
 			problem.AgentSandbox, "the sandbox does not hold: x 169.254.169.254:80: r", 1},
 		{"probe write outlived the sandbox", func(e *env) { e.sb.leak = true },
@@ -284,37 +298,11 @@ func TestReviewFailures(t *testing.T) {
 			if len(e.sb.specs) != tc.runs {
 				t.Errorf("%d sandbox runs, want %d", len(e.sb.specs), tc.runs)
 			}
-			if len(e.net.applied) != e.net.removed && tc.name != "no nftables" {
-				t.Errorf("network table applied %d, removed %d", len(e.net.applied), e.net.removed)
+			if len(e.net.policies) != e.net.closed && tc.name != "no namespace" {
+				t.Errorf("network opened %d, closed %d", len(e.net.policies), e.net.closed)
 			}
 			if _, err := os.Stat(filepath.Join(e.h.stateDir, "agent-home")); err == nil {
 				t.Error("agent-home left behind")
-			}
-		})
-	}
-}
-
-func TestReviewKernelReplaced(t *testing.T) {
-	noEntry := fmt.Errorf("conn.Receive: %w", errors.Join(fmt.Errorf("netlink receive: %w", syscall.ENOENT)))
-	cases := []struct {
-		name      string
-		err       error
-		installed []string
-		code, msg string
-	}{
-		{"updated without a reboot", noEntry, []string{"7.3.6-3-cachyos"}, problem.KernelRebootRequired,
-			"the running kernel 7.3.3-1-cachyos was replaced by an update (installed: 7.3.6-3-cachyos), so the modules the agent's network table needs cannot load: reboot the machine"},
-		{"running kernel still installed", noEntry, nil, problem.AgentSandbox, "cannot write the agent's network table (nftables)"},
-		{"another error", errors.New("protocol not supported"), []string{"7.3.6-3-cachyos"}, problem.AgentSandbox, "protocol not supported"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newEnv(t, "claude", print(fixture(t, "agent/claude-success.json"), 0))
-			e.net.applyErr = []error{tc.err}
-			e.h.d.kernel = func() (string, []string) { return "7.3.3-1-cachyos", tc.installed }
-			_, err := e.h.Review(context.Background(), e.runDir)
-			if code(err) != tc.code || !strings.Contains(err.Error(), tc.msg) {
-				t.Fatalf("got %s %v", code(err), err)
 			}
 		})
 	}
@@ -366,7 +354,7 @@ func TestReviewMountsHome(t *testing.T) {
 	}
 }
 
-func TestReviewKeepsNetworkWhenUnitsStay(t *testing.T) {
+func TestReviewWarnsWhenUnitsStay(t *testing.T) {
 	e := newEnv(t, "claude", print(fixture(t, "agent/claude-success.json"), 0))
 	calls := 0
 	e.h.d.platform = func() (sandbox.Sandbox, func() error, error) {
@@ -378,36 +366,8 @@ func TestReviewKeepsNetworkWhenUnitsStay(t *testing.T) {
 		}, nil
 	}
 	out, err := e.h.Review(context.Background(), e.runDir)
-	if err != nil || e.net.removed != 0 || len(out.Warnings) != 1 || out.Warnings[0].Code != problem.AgentUnitLeft || !strings.Contains(out.Warnings[0].Message, "network table stays in place") {
-		t.Fatalf("%v removed %d warnings %v", err, e.net.removed, out.Warnings)
-	}
-}
-
-func TestReviewRestoresNetwork(t *testing.T) {
-	e := newEnv(t, "claude", func(ctx context.Context, s sandbox.Spec) (sandbox.Result, error) {
-		time.Sleep(100 * time.Millisecond)
-		return sandbox.Result{TimedOut: true}, nil
-	})
-	e.net.present = []bool{false}
-	out, err := e.h.Review(context.Background(), e.runDir)
-	if code(err) != problem.AgentTimeout {
-		t.Fatalf("got %v", err)
-	}
-	if len(out.Warnings) != 1 || out.Warnings[0].Code != problem.AgentNetworkRestored || len(e.net.applied) != 2 {
-		t.Errorf("warnings %v, applied %d", out.Warnings, len(e.net.applied))
-	}
-}
-
-func TestReviewStopsWhenNetworkLost(t *testing.T) {
-	e := newEnv(t, "claude", func(ctx context.Context, s sandbox.Spec) (sandbox.Result, error) {
-		<-ctx.Done()
-		return sandbox.Result{}, ctx.Err()
-	})
-	e.net.present = []bool{false}
-	e.net.applyErr = []error{nil, errors.New("netlink: permission denied")}
-	_, err := e.h.Review(context.Background(), e.runDir)
-	if code(err) != problem.AgentSandbox || !strings.Contains(err.Error(), "could not be restored: netlink: permission denied") {
-		t.Fatalf("got %s %v", code(err), err)
+	if err != nil || e.net.closed != 1 || len(out.Warnings) != 1 || out.Warnings[0].Code != problem.AgentUnitLeft || !strings.Contains(out.Warnings[0].Message, "without a way out") {
+		t.Fatalf("%v closed %d warnings %v", err, e.net.closed, out.Warnings)
 	}
 }
 
@@ -419,8 +379,8 @@ func TestReviewInterrupted(t *testing.T) {
 		return sandbox.Result{}, rctx.Err()
 	})
 	_, err := e.h.Review(ctx, e.runDir)
-	if !errors.Is(err, context.Canceled) || e.net.removed != 1 {
-		t.Fatalf("got %v, removed %d", err, e.net.removed)
+	if !errors.Is(err, context.Canceled) || e.net.closed != 1 {
+		t.Fatalf("got %v, closed %d", err, e.net.closed)
 	}
 	if _, err := os.Stat(filepath.Join(e.h.stateDir, "agent-home")); err == nil {
 		t.Error("agent-home left behind")

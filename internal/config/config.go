@@ -47,6 +47,7 @@ type Review struct {
 	EnvFile        string   `yaml:"envFile"`
 	MemoryMax      string   `yaml:"memoryMax"`
 	CPUQuota       string   `yaml:"cpuQuota"`
+	AllowHosts     []string `yaml:"allowHosts"`
 	AllowAddresses []string `yaml:"allowAddresses"`
 }
 
@@ -191,6 +192,7 @@ func Parse(path string, data []byte, stat StatFunc) (Config, error) {
 var (
 	memoryPattern = regexp.MustCompile(`^[1-9][0-9]*[KMGT]?$`)
 	cpuPattern    = regexp.MustCompile(`^[1-9][0-9]*%$`)
+	hostPattern   = regexp.MustCompile(`^(\*\.)?([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$`)
 )
 
 func validate(c Config, root *yaml.Node, stat StatFunc) []string {
@@ -228,6 +230,11 @@ func validate(c Config, root *yaml.Node, stat StatFunc) []string {
 	}
 	if !cpuPattern.MatchString(r.CPUQuota) {
 		p = append(p, at("review", "cpuQuota")+fmt.Sprintf("review.cpuQuota must be a percentage such as 100%%, found %q", r.CPUQuota))
+	}
+	for i, h := range r.AllowHosts {
+		if !hostPattern.MatchString(h) {
+			p = append(p, at("review", "allowHosts")+fmt.Sprintf("review.allowHosts[%d]: %q is not a host name such as gateway.example.org or *.example.org", i, h))
+		}
 	}
 	for i, a := range r.AllowAddresses {
 		if _, err := netip.ParsePrefix(a); err == nil {

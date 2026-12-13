@@ -20,7 +20,8 @@ type Setup struct {
 	files     []string
 }
 
-func Prepare(stateDir, configDir, runDir, home string, agentUID, agentGID int, own, nameservers []netip.Addr) (*Setup, error) {
+// Prepare plants what the probe checks. proxy is the agent's proxy, as host:port.
+func Prepare(stateDir, configDir, runDir, home string, agentUID, agentGID int, own, nameservers []netip.Addr, proxy string) (*Setup, error) {
 	b := make([]byte, 6)
 	rand.Read(b)
 	tok := ".probe-" + hex.EncodeToString(b)
@@ -104,8 +105,9 @@ func Prepare(stateDir, configDir, runDir, home string, agentUID, agentGID int, o
 		v6 = true
 	}
 	// Root's listener answers on loopback and the host's own addresses, so a refused TCP connect
-	// there can only be the table's. Another host, such as a resolver on the LAN, refuses by
-	// itself: only UDP proves the table there.
+	// there can only be the sandbox's. Another host, such as a resolver on the LAN, refuses by
+	// itself: only UDP proves the sandbox there. UDP to loopback stays inside the sandbox's own
+	// namespace and proves nothing.
 	targets := []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 	if v6 {
 		targets = append(targets, netip.IPv6Loopback())
@@ -136,7 +138,9 @@ func Prepare(stateDir, configDir, runDir, home string, agentUID, agentGID int, o
 			if tcp {
 				s.Args.TCP = append(s.Args.TCP, t)
 			}
-			s.Args.UDP = append(s.Args.UDP, t)
+			if !a.IsLoopback() {
+				s.Args.UDP = append(s.Args.UDP, t)
+			}
 		}
 	}
 	for _, a := range targets {
@@ -147,6 +151,7 @@ func Prepare(stateDir, configDir, runDir, home string, agentUID, agentGID int, o
 	}
 	s.Args.TCP = append(s.Args.TCP, "169.254.169.254:80")
 	s.Args.UDP = append(s.Args.UDP, "169.254.169.254:80")
+	s.Args.Interfaces, s.Args.Proxy, s.Args.Refused = true, proxy, "127.0.0.1:"+strconv.Itoa(port)
 	ok = true
 	return s, nil
 }

@@ -1,4 +1,4 @@
-You may research on the web: advisories, distribution security trackers, changelogs.
+You may research on the web: advisories, distribution security trackers, changelogs. Your connections go through Tripcoil's proxy, which reaches only your model provider, vulnerability databases, the Linux distributions' sites, kernel.org, GitHub, GitLab, Codeberg, the language package indexes and the container registries; it refuses every other site. Use web search for the rest: it runs at your provider, not on this machine.
 
 Rules:
 

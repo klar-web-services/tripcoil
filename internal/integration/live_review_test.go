@@ -109,7 +109,7 @@ func TestLiveSandbox(t *testing.T) {
 		probe, _ := os.ReadFile(filepath.Join(runDir, "agent", "probe.json"))
 		t.Fatalf("%v\nprobe: %s", err, probe)
 	}
-	const want = "write-etc=read-only-file-system marker=absent dns=ok allowed=connected blocked=connection-refused pids="
+	const want = "write-etc=read-only-file-system marker=absent dns=error allowed=connected blocked=refused direct=connection-refused listed=connected unlisted=refused pids="
 	if !strings.HasPrefix(rev.Summary, want) || len(rev.Findings) != 2 {
 		t.Fatalf("summary %q, %d entries", rev.Summary, len(rev.Findings))
 	}
