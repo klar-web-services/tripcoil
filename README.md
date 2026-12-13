@@ -26,7 +26,7 @@ To not trust tools.klar.ws with the installer, take it from this repository at a
 still downloads the release from tools.klar.ws, but refuses one that its key did not sign:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/klar-web-services/tripcoil/v2.6.1/install.sh | sudo TRIPCOIL_VERSION=2.6.1 sh
+curl -fsSL https://raw.githubusercontent.com/klar-web-services/tripcoil/v2.7.0/install.sh | sudo TRIPCOIL_VERSION=2.7.0 sh
 ```
 
 ### Build it yourself
@@ -36,7 +36,7 @@ Releases are reproducible: building a release tag gives exactly that release's b
 
 ```sh
 git clone https://github.com/klar-web-services/tripcoil.git && cd tripcoil
-git checkout v2.6.1
+git checkout v2.7.0
 ./build.sh
 sudo install -m 755 -o root -g root tripcoil /usr/local/bin/tripcoil
 ```
@@ -45,7 +45,7 @@ To check a release instead of installing your build, compare the SHA-256 that `b
 with the release's binary (on arm64, `aarch64` in place of `x86_64` and `GOARCH=arm64 ./build.sh`):
 
 ```sh
-curl -fsSL https://tools.klar.ws/tripcoil/v2.6.1/tripcoil-x86_64-unknown-linux-gnu.tar.gz | tar -xzO | sha256sum
+curl -fsSL https://tools.klar.ws/tripcoil/v2.7.0/tripcoil-x86_64-unknown-linux-gnu.tar.gz | tar -xzO | sha256sum
 ```
 
 ## Use
